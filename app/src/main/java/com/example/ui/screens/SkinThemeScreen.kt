@@ -78,8 +78,7 @@ fun SkinThemeScreen(
     modifier =
       modifier
         .fillMaxSize()
-        .background(Color(0xFF0B0E14))
-        .navigationBarsPadding(),
+        .background(Color(0xFF0B0E14)),
   ) {
     SubScreenTopBar(
       title = if (isEn) "Skin Theme" else "스킨 테마",

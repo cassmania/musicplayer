@@ -7,24 +7,35 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.BottomSheetScaffold
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.rememberBottomSheetScaffoldState
+import androidx.compose.material3.rememberStandardBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +54,7 @@ import com.example.model.LanguageMode
 import com.example.model.LibraryTab
 import com.example.model.TrackItem
 import com.example.ui.components.MacOsAmbientBackdrop
-import com.example.ui.components.MacOsSquircleDockPlayer
+import com.example.ui.components.PersistentPlayerBottomSheetContent
 import com.example.ui.screens.BackupRestoreDialog
 import com.example.ui.screens.CollectionDetailScreen
 import com.example.ui.screens.EqualizerScreen
@@ -53,17 +64,21 @@ import com.example.ui.screens.MusicRecapScreen
 import com.example.ui.screens.MusicScanDialog
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.OtaUpdateScreen
+import com.example.ui.screens.QueueScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SkinThemeScreen
 import com.example.ui.screens.SleepTimerDialog
 import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.theme.MacAmpTheme
+import com.example.ui.theme.TextPrimary
 import com.example.viewmodel.MacAmpViewModel
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 @Serializable data object RouteLibrary
 @Serializable data class RouteCollection(val title: String, val filterKind: String, val showPlayCounts: Boolean)
 @Serializable data object RouteNowPlaying
+@Serializable data object RouteQueue
 @Serializable data object RouteEqualizer
 @Serializable data object RouteSettings
 @Serializable data object RouteSkinTheme
@@ -81,12 +96,24 @@ class MainActivity : ComponentActivity() {
   }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
   val state by vm.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val navController = rememberNavController()
   val snackbarHostState = remember { SnackbarHostState() }
+  val scope = rememberCoroutineScope()
+  val bottomSheetState =
+    rememberStandardBottomSheetState(
+      initialValue = SheetValue.PartiallyExpanded,
+      skipHiddenState = true,
+    )
+  val scaffoldState =
+    rememberBottomSheetScaffoldState(
+      bottomSheetState = bottomSheetState,
+      snackbarHostState = snackbarHostState,
+    )
 
   var showSleepTimerDialog by remember { mutableStateOf(false) }
   var showScanDialog by remember { mutableStateOf(false) }
@@ -168,20 +195,99 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
   MacAmpTheme(activeSkin = state.activeSkin) {
     val backEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backEntry?.destination?.route ?: ""
-    val showDock =
-      currentRoute.contains("RouteLibrary") || currentRoute.contains("RouteCollection")
+    val showPersistentSheet =
+      !currentRoute.contains("RouteVideoPlayer") &&
+        !currentRoute.contains("RouteNowPlaying") &&
+        !currentRoute.contains("RouteQueue")
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val sheetPeekHeight = if (showPersistentSheet) 154.dp + navBarBottom else 0.dp
+    val isSheetExpanded =
+      bottomSheetState.currentValue == SheetValue.Expanded ||
+        bottomSheetState.targetValue == SheetValue.Expanded
+
+    BackHandler(enabled = bottomSheetState.currentValue == SheetValue.Expanded) {
+      scope.launch { bottomSheetState.partialExpand() }
+    }
 
     MacOsAmbientBackdrop {
-      Scaffold(
+      BottomSheetScaffold(
+        scaffoldState = scaffoldState,
         containerColor = Color.Transparent,
+        sheetPeekHeight = sheetPeekHeight,
+        sheetMaxWidth = 720.dp,
+        sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        sheetContainerColor = Color(0xF2141720),
+        sheetContentColor = TextPrimary,
+        sheetTonalElevation = 8.dp,
+        sheetShadowElevation = if (state.settings.dockFloatingGlow) 20.dp else 8.dp,
+        sheetSwipeEnabled = showPersistentSheet,
+        sheetDragHandle = {
+          if (showPersistentSheet) {
+            BottomSheetDefaults.DragHandle(
+              color = Color.White.copy(alpha = 0.35f),
+              width = 40.dp,
+              height = 4.dp,
+            )
+          }
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        sheetContent = {
+          if (showPersistentSheet) {
+            PersistentPlayerBottomSheetContent(
+              playback = state.playback,
+              lyricsState = state.lyricsState,
+              crossfadeStatus = state.crossfadeStatus,
+              eqEnabled = state.settings.eqEnabled,
+              language = state.settings.language,
+              isExpanded = isSheetExpanded,
+              onToggleExpand = {
+                scope.launch {
+                  if (bottomSheetState.currentValue == SheetValue.Expanded) {
+                    bottomSheetState.partialExpand()
+                  } else {
+                    bottomSheetState.expand()
+                  }
+                }
+              },
+              onPlayPauseClick = vm::togglePlayPause,
+              onNextClick = vm::skipNext,
+              onPrevClick = vm::skipPrevious,
+              onSeek = vm::seekTo,
+              onToggleShuffle = vm::toggleShuffle,
+              onCycleRepeat = vm::cycleRepeatMode,
+              onToggleFavorite = vm::toggleFavorite,
+              onRefreshLyrics = vm::refreshLyrics,
+              onOpenEqualizer = {
+                scope.launch { bottomSheetState.partialExpand() }
+                if (!currentRoute.contains("RouteEqualizer")) {
+                  navController.navigate(RouteEqualizer)
+                }
+              },
+              onOpenQueue = {
+                scope.launch { bottomSheetState.partialExpand() }
+                if (!currentRoute.contains("RouteQueue")) {
+                  navController.navigate(RouteQueue)
+                }
+              },
+              onOpenSleepTimer = { showSleepTimerDialog = true },
+              onShareTrack = {
+                state.playback.currentTrack?.let { t ->
+                  shareTextOrTrack("🎵 ${t.title} - ${t.artist} (MacAmp)")
+                }
+              },
+            )
+          }
+        },
       ) { innerPadding ->
         Box(
           modifier =
             Modifier
               .fillMaxSize()
               .statusBarsPadding()
-              .padding(top = innerPadding.calculateTopPadding().coerceAtMost(8.dp)),
+              .padding(
+                top = innerPadding.calculateTopPadding().coerceAtMost(8.dp),
+                bottom = if (showPersistentSheet) innerPadding.calculateBottomPadding() else 0.dp,
+              ),
           contentAlignment = Alignment.TopCenter,
         ) {
           Box(modifier = Modifier.widthIn(max = 720.dp).fillMaxSize()) {
@@ -193,6 +299,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onToggleSearch = vm::toggleSearchVisibility,
                   onSearchQueryChange = vm::updateSearchQuery,
                   onSortOrderChange = vm::setSortOrder,
+                  onToggleSortDirection = vm::toggleSortDirection,
                   onPlayTracks = vm::playTracks,
                   onToggleFavorite = vm::toggleFavorite,
                   onOpenCollection = { title, list, showPlayCounts ->
@@ -207,6 +314,8 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onCreatePlaylist = vm::createPlaylist,
                   onAddTrackToPlaylist = vm::addTrackToPlaylist,
                   onDeletePlaylist = vm::deletePlaylist,
+                  onPlayNext = vm::playNext,
+                  onAddToQueue = vm::addToQueue,
                   onShareTrack = { t -> shareTextOrTrack("🎵 ${t.title} - ${t.artist} (MacAmp)") },
                   onToggleMultiSelect = vm::toggleMultiSelectMode,
                   onToggleTrackSelect = vm::toggleTrackSelection,
@@ -248,12 +357,31 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onCycleRepeat = vm::cycleRepeatMode,
                   onToggleFavorite = vm::toggleFavorite,
                   onOpenEqualizer = { navController.navigate(RouteEqualizer) },
+                  onOpenQueue = { navController.navigate(RouteQueue) },
                   onOpenSleepTimer = { showSleepTimerDialog = true },
                   onShareTrack = {
                     state.playback.currentTrack?.let { t ->
                       shareTextOrTrack("🎵 ${t.title} - ${t.artist} (MacAmp)")
                     }
                   },
+                )
+              }
+
+              composable<RouteQueue> {
+                QueueScreen(
+                  state = state,
+                  onBack = { navController.popBackStack() },
+                  onGoHome = ::goHome,
+                  onPlayPause = vm::togglePlayPause,
+                  onNext = vm::skipNext,
+                  onToggleShuffle = vm::toggleShuffle,
+                  onToggleFavorite = vm::toggleFavorite,
+                  onPlayQueueIndex = vm::playQueueIndex,
+                  onMoveQueueItem = vm::moveQueueItem,
+                  onRemoveQueueItem = vm::removeQueueItem,
+                  onClearUpcoming = vm::clearUpcomingQueue,
+                  onPlayNext = vm::playNext,
+                  onAddToQueue = vm::addToQueue,
                 )
               }
 
@@ -264,6 +392,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onGoHome = ::goHome,
                   onToggleEnabled = vm::setEqEnabled,
                   onSelectPreset = vm::selectEqPreset,
+                  onResetFlat = vm::resetEqualizerToFlat,
                   onToggleBandMode = vm::toggleBandMode,
                   onBandChange = vm::updateBandGain,
                   onReverbChange = vm::setReverbIndex,
@@ -284,6 +413,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onOpenEqualizer = { navController.navigate(RouteEqualizer) },
                   onToggleConcurrent = vm::setConcurrentPlayback,
                   onToggleCrossfade = { enabled -> vm.setCrossfade(enabled) },
+                  onCrossfadeDurationChange = { sec -> vm.setCrossfade(true, sec) },
                   onToggleGapless = vm::setGapless,
                   onToggleDockGlow = vm::setDockFloatingGlow,
                   onOpenVideoPlayer = { navController.navigate(RouteVideoPlayer) },
@@ -350,7 +480,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onGoHome = ::goHome,
                   onPlayTop = {
                     vm.playTracks(state.mostPlayedTracks, 0, false)
-                    navController.navigate(RouteNowPlaying)
+                    scope.launch { bottomSheetState.expand() }
                   },
                 )
               }
@@ -367,20 +497,6 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   },
                 )
               }
-            }
-
-            // Floating macOS Squircle Dock Mini Player
-            val currentTrack = state.playback.currentTrack
-            if (showDock && currentTrack != null) {
-              MacOsSquircleDockPlayer(
-                track = currentTrack,
-                isPlaying = state.playback.isPlaying,
-                glowEnabled = state.settings.dockFloatingGlow,
-                onExpandClick = { navController.navigate(RouteNowPlaying) },
-                onPlayPauseClick = vm::togglePlayPause,
-                onNextClick = vm::skipNext,
-                modifier = Modifier.align(Alignment.BottomCenter),
-              )
             }
           }
         }

@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.LanguageMode
 import com.example.model.PlayerSettings
+import com.example.model.SortOrder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -35,6 +36,8 @@ class SettingsStore(private val context: Context) {
     val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
     val DOCK_FLOATING_GLOW = booleanPreferencesKey("dock_floating_glow")
     val LANGUAGE_CODE = stringPreferencesKey("language_code")
+    val LIBRARY_SORT_ORDER = stringPreferencesKey("library_sort_order")
+    val LIBRARY_SORT_ASCENDING = booleanPreferencesKey("library_sort_ascending")
     val LAST_BACKUP_TS = stringPreferencesKey("last_backup_ts")
     val INSTALLED_BUNDLE_VER = stringPreferencesKey("installed_bundle_ver")
     val CUSTOM_OTA_FEED_URL = stringPreferencesKey("custom_ota_feed_url")
@@ -47,6 +50,12 @@ class SettingsStore(private val context: Context) {
         prefs[Keys.CUSTOM_BANDS_10]?.let { raw ->
           runCatching { json.decodeFromString<List<Float>>(raw) }.getOrNull()
         }?.takeIf { it.size == 10 } ?: defaultBands
+
+      val savedSort =
+        prefs[Keys.LIBRARY_SORT_ORDER]?.let { name ->
+          SortOrder.entries.firstOrNull { it.name == name }
+        } ?: SortOrder.TITLE
+      val savedSortAsc = prefs[Keys.LIBRARY_SORT_ASCENDING] ?: savedSort.defaultAscending
 
       PlayerSettings(
         activeSkinId = prefs[Keys.ACTIVE_SKIN_ID] ?: "royal_blue",
@@ -65,6 +74,8 @@ class SettingsStore(private val context: Context) {
         notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
         dockFloatingGlow = prefs[Keys.DOCK_FLOATING_GLOW] ?: true,
         language = if (prefs[Keys.LANGUAGE_CODE] == "en") LanguageMode.EN else LanguageMode.KO,
+        librarySortOrder = savedSort,
+        librarySortAscending = savedSortAsc,
         lastBackupTimestamp = prefs[Keys.LAST_BACKUP_TS] ?: "백업 기록 없음",
         installedBundleVersion = prefs[Keys.INSTALLED_BUNDLE_VER] ?: "2026.11.2",
         customOtaFeedUrl = prefs[Keys.CUSTOM_OTA_FEED_URL] ?: "",
@@ -124,6 +135,13 @@ class SettingsStore(private val context: Context) {
 
   suspend fun setLanguage(language: LanguageMode) {
     context.dataStore.edit { it[Keys.LANGUAGE_CODE] = language.code }
+  }
+
+  suspend fun setLibrarySort(sortOrder: SortOrder, ascending: Boolean) {
+    context.dataStore.edit {
+      it[Keys.LIBRARY_SORT_ORDER] = sortOrder.name
+      it[Keys.LIBRARY_SORT_ASCENDING] = ascending
+    }
   }
 
   suspend fun setLastBackupTimestamp(timestamp: String) {

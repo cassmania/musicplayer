@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -58,11 +61,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.LanguageMode
+import com.example.playback.CrossfadeMath
 import com.example.ui.components.SubScreenTopBar
 import com.example.ui.theme.EqCrimson
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.MacAmpUiState
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
@@ -76,6 +81,7 @@ fun SettingsScreen(
   onOpenEqualizer: () -> Unit,
   onToggleConcurrent: (Boolean) -> Unit,
   onToggleCrossfade: (Boolean) -> Unit,
+  onCrossfadeDurationChange: (Int) -> Unit,
   onToggleGapless: (Boolean) -> Unit,
   onToggleDockGlow: (Boolean) -> Unit,
   onOpenVideoPlayer: () -> Unit,
@@ -95,7 +101,7 @@ fun SettingsScreen(
   val s = state.settings
   val hasUpdate = state.otaStatus?.hasUpdate == true
 
-  Column(modifier = modifier.fillMaxSize().navigationBarsPadding()) {
+  Column(modifier = modifier.fillMaxSize()) {
     SubScreenTopBar(
       title = if (isEn) "Settings" else "설정",
       onBack = onBack,
@@ -204,11 +210,63 @@ fun SettingsScreen(
           icon = Icons.Rounded.GraphicEq,
           title = if (isEn) "Crossfade" else "크로스페이드",
           subtitle =
-            if (isEn) "Fade smoothly between tracks (active when EQ is off)"
-            else "현재 트랙은 서서히 사라지고 다음 트랙이 들어옵니다\n(이퀄라이저가 꺼져 있을 때만 작동합니다)",
+            if (isEn) "Overlap tracks with an equal-power ${s.crossfadeDurationSec}s transition"
+            else "현재 곡이 서서히 사라지며 다음 곡과 ${s.crossfadeDurationSec}초간 자연스럽게 겹쳐집니다",
           checked = s.crossfadeEnabled,
           onCheckedChange = onToggleCrossfade,
+          switchModifier = Modifier.testTag("settings_crossfade_switch"),
         )
+        AnimatedVisibility(visible = s.crossfadeEnabled) {
+          Column(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .padding(start = 58.dp, end = 18.dp, bottom = 10.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.White.copy(alpha = 0.05f))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = if (isEn) "Crossfade Duration" else "크로스페이드 전환 길이",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextPrimary,
+              )
+              Text(
+                text = "${s.crossfadeDurationSec}s",
+                style = MaterialTheme.typography.labelLarge,
+                color = EqCrimson,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+            Slider(
+              value = s.crossfadeDurationSec.toFloat(),
+              onValueChange = { raw ->
+                val sec =
+                  raw.roundToInt().coerceIn(
+                    CrossfadeMath.MIN_DURATION_SEC,
+                    CrossfadeMath.MAX_DURATION_SEC,
+                  )
+                if (sec != s.crossfadeDurationSec) {
+                  onCrossfadeDurationChange(sec)
+                }
+              },
+              valueRange = CrossfadeMath.MIN_DURATION_SEC.toFloat()..CrossfadeMath.MAX_DURATION_SEC.toFloat(),
+              steps = CrossfadeMath.MAX_DURATION_SEC - CrossfadeMath.MIN_DURATION_SEC - 1,
+              colors =
+                SliderDefaults.colors(
+                  thumbColor = Color.White,
+                  activeTrackColor = EqCrimson,
+                  inactiveTrackColor = Color.White.copy(alpha = 0.18f),
+                ),
+              modifier = Modifier.fillMaxWidth().testTag("settings_crossfade_duration_slider"),
+            )
+          }
+        }
       }
       item {
         SettingsToggleRow(
@@ -409,6 +467,7 @@ private fun SettingsToggleRow(
   subtitle: String,
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
+  switchModifier: Modifier = Modifier,
 ) {
   Row(
     modifier =
@@ -435,6 +494,7 @@ private fun SettingsToggleRow(
           uncheckedThumbColor = Color(0xFFB0B7C3),
           uncheckedTrackColor = Color(0xFF3E424B),
         ),
+      modifier = switchModifier,
     )
   }
 }

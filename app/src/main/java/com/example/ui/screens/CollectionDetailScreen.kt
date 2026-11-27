@@ -87,7 +87,7 @@ fun CollectionDetailScreen(
 
     LazyColumn(
       modifier = Modifier.fillMaxSize(),
-      contentPadding = PaddingValues(bottom = 148.dp),
+      contentPadding = PaddingValues(bottom = 20.dp),
     ) {
       item {
         SubScreenTopBar(

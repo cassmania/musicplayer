@@ -18,11 +18,17 @@ enum class LibraryTab(val labelKo: String, val labelEn: String) {
   ARTISTS("아티스트", "Artists"),
 }
 
-enum class SortOrder(val labelKo: String, val labelEn: String) {
-  TITLE("제목순", "Title"),
-  ARTIST("아티스트순", "Artist"),
-  MOST_PLAYED("최다 재생순", "Most Played"),
-  RECENT("최근 재생순", "Recently Played"),
+enum class SortOrder(
+  val labelKo: String,
+  val labelEn: String,
+  val defaultAscending: Boolean,
+) {
+  DATE_ADDED("추가된 날짜순", "Date Added", defaultAscending = false),
+  ALBUM("앨범순", "Album", defaultAscending = true),
+  ARTIST("아티스트순", "Artist", defaultAscending = true),
+  TITLE("제목순", "Title", defaultAscending = true),
+  MOST_PLAYED("최다 재생순", "Most Played", defaultAscending = false),
+  RECENT("최근 재생순", "Recently Played", defaultAscending = false),
 }
 
 enum class RepeatMode {
@@ -52,9 +58,70 @@ data class TrackItem(
   val playCount: Int = 0,
   val isFavorite: Boolean = false,
   val lastPlayedAt: Long = 0L,
+  val dateAdded: Long = 0L,
   @DrawableRes val fallbackArtRes: Int = R.drawable.img_album_midnight,
   val artworkUri: String? = null,
 )
+
+object LibrarySorter {
+  fun effectiveDateAdded(track: TrackItem): Long =
+    if (track.dateAdded > 0L) track.dateAdded else track.lastPlayedAt
+
+  fun sortAndFilter(
+    tracks: List<TrackItem>,
+    query: String,
+    sortOrder: SortOrder,
+    ascending: Boolean,
+  ): List<TrackItem> {
+    val q = query.trim().lowercase()
+    val filtered =
+      if (q.isEmpty()) tracks
+      else tracks.filter {
+        it.title.lowercase().contains(q) ||
+          it.artist.lowercase().contains(q) ||
+          it.album.lowercase().contains(q) ||
+          it.folderName.lowercase().contains(q)
+      }
+
+    val comparator: Comparator<TrackItem> =
+      when (sortOrder) {
+        SortOrder.DATE_ADDED ->
+          primaryComparator(ascending) { effectiveDateAdded(it) }
+            .thenBy { it.title.lowercase() }
+            .thenBy { it.id }
+        SortOrder.ALBUM ->
+          primaryComparator(ascending) { it.album.lowercase() }
+            .thenBy { it.artist.lowercase() }
+            .thenBy { it.title.lowercase() }
+            .thenBy { it.id }
+        SortOrder.ARTIST ->
+          primaryComparator(ascending) { it.artist.lowercase() }
+            .thenBy { it.album.lowercase() }
+            .thenBy { it.title.lowercase() }
+            .thenBy { it.id }
+        SortOrder.TITLE ->
+          primaryComparator(ascending) { it.title.lowercase() }
+            .thenBy { it.artist.lowercase() }
+            .thenBy { it.id }
+        SortOrder.MOST_PLAYED ->
+          primaryComparator(ascending) { it.playCount }
+            .thenBy { it.title.lowercase() }
+            .thenBy { it.id }
+        SortOrder.RECENT ->
+          primaryComparator(ascending) { it.lastPlayedAt }
+            .thenBy { it.title.lowercase() }
+            .thenBy { it.id }
+      }
+
+    return filtered.sortedWith(comparator)
+  }
+
+  private fun <T : Comparable<T>> primaryComparator(
+    ascending: Boolean,
+    selector: (TrackItem) -> T,
+  ): Comparator<TrackItem> =
+    if (ascending) compareBy(selector) else compareByDescending(selector)
+}
 
 data class PlaylistItem(
   val id: Long,
@@ -68,6 +135,44 @@ data class VideoItem(
   val uriString: String,
   val addedAt: Long,
 )
+
+data class LyricLine(
+  val timestampMs: Long?,
+  val text: String,
+)
+
+sealed interface LyricsState {
+  data object Idle : LyricsState
+
+  data class Loading(
+    val trackId: String,
+    val queryTitle: String,
+    val queryArtist: String,
+  ) : LyricsState
+
+  data class Loaded(
+    val trackId: String,
+    val lines: List<LyricLine>,
+    val isSynced: Boolean,
+    val isInstrumental: Boolean,
+    val sourceLabel: String,
+    val matchedTitle: String,
+    val matchedArtist: String,
+  ) : LyricsState
+
+  data class NotFound(
+    val trackId: String,
+    val queryTitle: String,
+    val queryArtist: String,
+  ) : LyricsState
+
+  data class Error(
+    val trackId: String,
+    val message: String,
+    val queryTitle: String,
+    val queryArtist: String,
+  ) : LyricsState
+}
 
 @Serializable
 data class EqPresetModel(
@@ -150,6 +255,8 @@ data class PlayerSettings(
   val notificationsEnabled: Boolean = true,
   val dockFloatingGlow: Boolean = true,
   val language: LanguageMode = LanguageMode.KO,
+  val librarySortOrder: SortOrder = SortOrder.TITLE,
+  val librarySortAscending: Boolean = true,
   val lastBackupTimestamp: String = "백업 기록 없음",
   val installedBundleVersion: String = "2026.11.2",
   val customOtaFeedUrl: String = "",

@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.R
 import kotlinx.coroutines.flow.Flow
 
@@ -25,6 +27,7 @@ data class TrackEntity(
   val playCount: Int = 0,
   val isFavorite: Boolean = false,
   val lastPlayedAt: Long = 0L,
+  val dateAdded: Long = 0L,
   val fallbackArtRes: Int = R.drawable.img_album_midnight,
   val artworkUri: String? = null,
 )
@@ -72,6 +75,18 @@ data class VideoEntity(
   val title: String,
   val uriString: String,
   val addedAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "lyrics_cache")
+data class LyricsCacheEntity(
+  @PrimaryKey val trackId: String,
+  val matchedTitle: String,
+  val matchedArtist: String,
+  val syncedLyrics: String?,
+  val plainLyrics: String?,
+  val isInstrumental: Boolean,
+  val sourceLabel: String,
+  val fetchedAt: Long = System.currentTimeMillis(),
 )
 
 @Dao
@@ -146,6 +161,18 @@ interface LibraryDao {
   suspend fun upsertVideos(videos: List<VideoEntity>)
 }
 
+@Dao
+interface LyricsDao {
+  @Query("SELECT * FROM lyrics_cache WHERE trackId = :trackId LIMIT 1")
+  suspend fun getLyricsForTrack(trackId: String): LyricsCacheEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertLyrics(entity: LyricsCacheEntity)
+
+  @Query("DELETE FROM lyrics_cache WHERE trackId = :trackId")
+  suspend fun deleteLyricsForTrack(trackId: String)
+}
+
 @Database(
   entities = [
     TrackEntity::class,
@@ -154,17 +181,46 @@ interface LibraryDao {
     OtaThemeEntity::class,
     OtaPresetEntity::class,
     VideoEntity::class,
+    LyricsCacheEntity::class,
   ],
-  version = 1,
+  version = 3,
   exportSchema = false,
 )
 abstract class MacAmpDatabase : RoomDatabase() {
   abstract fun trackDao(): TrackDao
   abstract fun libraryDao(): LibraryDao
+  abstract fun lyricsDao(): LyricsDao
 
   companion object {
     @Volatile
     private var instance: MacAmpDatabase? = null
+
+    private val MIGRATION_1_2 =
+      object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS lyrics_cache (
+              trackId TEXT NOT NULL PRIMARY KEY,
+              matchedTitle TEXT NOT NULL,
+              matchedArtist TEXT NOT NULL,
+              syncedLyrics TEXT,
+              plainLyrics TEXT,
+              isInstrumental INTEGER NOT NULL,
+              sourceLabel TEXT NOT NULL,
+              fetchedAt INTEGER NOT NULL
+            )
+            """.trimIndent(),
+          )
+        }
+      }
+
+    private val MIGRATION_2_3 =
+      object : Migration(2, 3) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL("ALTER TABLE tracks ADD COLUMN dateAdded INTEGER NOT NULL DEFAULT 0")
+        }
+      }
 
     fun getInstance(context: Context): MacAmpDatabase {
       return instance
@@ -175,6 +231,7 @@ abstract class MacAmpDatabase : RoomDatabase() {
               MacAmpDatabase::class.java,
               "macamp_library.db",
             )
+              .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
               .build()
               .also { instance = it }
         }

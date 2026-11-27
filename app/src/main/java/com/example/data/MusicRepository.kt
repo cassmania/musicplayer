@@ -97,6 +97,7 @@ class MusicRepository(
   suspend fun seedDemoLibraryIfEmpty() = withContext(Dispatchers.IO) {
     val pkg = context.packageName
     val now = System.currentTimeMillis()
+    val dayMs = 86_400_000L
     val demos =
       listOf(
         TrackEntity(
@@ -110,6 +111,7 @@ class MusicRepository(
           playCount = 479,
           isFavorite = true,
           lastPlayedAt = now - 60_000L,
+          dateAdded = now - 2 * 3_600_000L,
           fallbackArtRes = R.drawable.img_album_midnight,
         ),
         TrackEntity(
@@ -123,6 +125,7 @@ class MusicRepository(
           playCount = 467,
           isFavorite = true,
           lastPlayedAt = now - 180_000L,
+          dateAdded = now - 1 * dayMs,
           fallbackArtRes = R.drawable.img_album_crimson,
         ),
         TrackEntity(
@@ -136,6 +139,7 @@ class MusicRepository(
           playCount = 430,
           isFavorite = true,
           lastPlayedAt = now - 300_000L,
+          dateAdded = now - 2 * dayMs,
           fallbackArtRes = R.drawable.img_album_aurora,
         ),
         TrackEntity(
@@ -149,6 +153,7 @@ class MusicRepository(
           playCount = 359,
           isFavorite = true,
           lastPlayedAt = now - 480_000L,
+          dateAdded = now - 4 * dayMs,
           fallbackArtRes = R.drawable.img_album_crimson,
         ),
         TrackEntity(
@@ -162,6 +167,7 @@ class MusicRepository(
           playCount = 312,
           isFavorite = false,
           lastPlayedAt = now - 640_000L,
+          dateAdded = now - 6 * dayMs,
           fallbackArtRes = R.drawable.img_album_midnight,
         ),
         TrackEntity(
@@ -175,6 +181,7 @@ class MusicRepository(
           playCount = 248,
           isFavorite = true,
           lastPlayedAt = now - 820_000L,
+          dateAdded = now - 8 * dayMs,
           fallbackArtRes = R.drawable.img_album_aurora,
         ),
         TrackEntity(
@@ -188,6 +195,7 @@ class MusicRepository(
           playCount = 195,
           isFavorite = false,
           lastPlayedAt = now - 1_000_000L,
+          dateAdded = now - 11 * dayMs,
           fallbackArtRes = R.drawable.img_album_midnight,
         ),
         TrackEntity(
@@ -201,6 +209,7 @@ class MusicRepository(
           playCount = 142,
           isFavorite = false,
           lastPlayedAt = now - 1_200_000L,
+          dateAdded = now - 14 * dayMs,
           fallbackArtRes = R.drawable.img_album_aurora,
         ),
       )
@@ -325,6 +334,7 @@ class MusicRepository(
           MediaStore.Audio.Media.DURATION,
           MediaStore.Audio.Media.ALBUM_ID,
           MediaStore.Audio.Media.RELATIVE_PATH,
+          MediaStore.Audio.Media.DATE_ADDED,
         )
       val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
       context.contentResolver.query(
@@ -341,6 +351,8 @@ class MusicRepository(
         val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
         val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
         val pathCol = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+        val dateAddedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+        val nowMs = System.currentTimeMillis()
 
         while (cursor.moveToNext()) {
           val mediaId = cursor.getLong(idCol)
@@ -351,6 +363,8 @@ class MusicRepository(
             ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), albumId)
           val relPath = if (pathCol >= 0) cursor.getString(pathCol) ?: "Music" else "Music"
           val folder = relPath.trimEnd('/').substringAfterLast('/').ifBlank { "Music" }
+          val dateAddedSec = if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) else 0L
+          val dateAddedMs = if (dateAddedSec > 0L) dateAddedSec * 1000L else nowMs
           val idx = imported.size % 3
           val fallback =
             when (idx) {
@@ -367,6 +381,7 @@ class MusicRepository(
               folderName = folder,
               uriString = contentUri.toString(),
               durationMs = cursor.getLong(durCol).coerceAtLeast(1000L),
+              dateAdded = dateAddedMs,
               fallbackArtRes = fallback,
               artworkUri = artUri.toString(),
             ),
@@ -480,6 +495,7 @@ class MusicRepository(
         folderName = folderName,
         uriString = uri.toString(),
         durationMs = duration,
+        dateAdded = System.currentTimeMillis(),
         fallbackArtRes = artChoice,
       )
     } catch (_: Throwable) {
@@ -517,6 +533,7 @@ class MusicRepository(
       playCount = playCount,
       isFavorite = isFavorite,
       lastPlayedAt = lastPlayedAt,
+      dateAdded = dateAdded,
       fallbackArtRes = fallbackArtRes,
       artworkUri = artworkUri,
     )

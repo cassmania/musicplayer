@@ -1,0 +1,140 @@
+package com.example.playback
+
+import com.example.model.TrackItem
+import java.util.concurrent.atomic.AtomicLong
+
+data class QueueEntry(
+  val instanceId: Long,
+  val track: TrackItem,
+)
+
+data class QueueState(
+  val entries: List<QueueEntry>,
+  val currentIndex: Int,
+) {
+  val tracks: List<TrackItem>
+    get() = entries.map { it.track }
+
+  val currentEntry: QueueEntry?
+    get() = entries.getOrNull(currentIndex)
+
+  val upcomingEntries: List<QueueEntry>
+    get() =
+      if (currentIndex in entries.indices && currentIndex + 1 < entries.size) {
+        entries.subList(currentIndex + 1, entries.size)
+      } else {
+        emptyList()
+      }
+
+  val previousEntries: List<QueueEntry>
+    get() =
+      if (currentIndex in 1..entries.size) {
+        entries.subList(0, currentIndex.coerceAtMost(entries.size))
+      } else {
+        emptyList()
+      }
+}
+
+object QueueManager {
+  private val nextInstanceId = AtomicLong(1L)
+
+  fun createQueue(tracks: List<TrackItem>, startIndex: Int = 0): QueueState {
+    val entries = tracks.map { QueueEntry(instanceId = nextInstanceId.getAndIncrement(), track = it) }
+    val safeIndex = if (entries.isEmpty()) 0 else startIndex.coerceIn(0, entries.lastIndex)
+    return QueueState(entries = entries, currentIndex = safeIndex)
+  }
+
+  fun wrapEntry(track: TrackItem): QueueEntry =
+    QueueEntry(instanceId = nextInstanceId.getAndIncrement(), track = track)
+
+  fun moveItem(
+    entries: List<QueueEntry>,
+    currentIndex: Int,
+    fromIndex: Int,
+    toIndex: Int,
+  ): QueueState {
+    if (fromIndex !in entries.indices || toIndex !in entries.indices || fromIndex == toIndex) {
+      return QueueState(entries, currentIndex)
+    }
+    val mutable = entries.toMutableList()
+    val moved = mutable.removeAt(fromIndex)
+    mutable.add(toIndex, moved)
+
+    val updatedCurrentIndex =
+      when {
+        fromIndex == currentIndex -> toIndex
+        fromIndex < currentIndex && toIndex >= currentIndex -> currentIndex - 1
+        fromIndex > currentIndex && toIndex <= currentIndex -> currentIndex + 1
+        else -> currentIndex
+      }.coerceIn(0, mutable.lastIndex.coerceAtLeast(0))
+
+    return QueueState(entries = mutable, currentIndex = updatedCurrentIndex)
+  }
+
+  fun removeItem(
+    entries: List<QueueEntry>,
+    currentIndex: Int,
+    removeIndex: Int,
+  ): QueueState {
+    if (removeIndex !in entries.indices || removeIndex == currentIndex) {
+      return QueueState(entries, currentIndex)
+    }
+    val mutable = entries.toMutableList()
+    mutable.removeAt(removeIndex)
+    val updatedCurrentIndex =
+      when {
+        mutable.isEmpty() -> 0
+        removeIndex < currentIndex -> (currentIndex - 1).coerceAtLeast(0)
+        else -> currentIndex.coerceIn(0, mutable.lastIndex)
+      }
+    return QueueState(entries = mutable, currentIndex = updatedCurrentIndex)
+  }
+
+  fun clearUpcoming(entries: List<QueueEntry>, currentIndex: Int): QueueState {
+    if (entries.isEmpty() || currentIndex !in entries.indices || currentIndex >= entries.lastIndex) {
+      return QueueState(entries, currentIndex)
+    }
+    return QueueState(
+      entries = entries.take(currentIndex + 1),
+      currentIndex = currentIndex,
+    )
+  }
+
+  fun insertPlayNext(
+    entries: List<QueueEntry>,
+    currentIndex: Int,
+    track: TrackItem,
+  ): QueueState {
+    val newEntry = wrapEntry(track)
+    if (entries.isEmpty()) {
+      return QueueState(entries = listOf(newEntry), currentIndex = 0)
+    }
+    val safeCurrent = currentIndex.coerceIn(0, entries.lastIndex)
+    val insertAt = (safeCurrent + 1).coerceIn(0, entries.size)
+    val mutable = entries.toMutableList()
+    mutable.add(insertAt, newEntry)
+    return QueueState(entries = mutable, currentIndex = safeCurrent)
+  }
+
+  fun appendToEnd(
+    entries: List<QueueEntry>,
+    currentIndex: Int,
+    track: TrackItem,
+  ): QueueState {
+    val newEntry = wrapEntry(track)
+    if (entries.isEmpty()) {
+      return QueueState(entries = listOf(newEntry), currentIndex = 0)
+    }
+    val safeCurrent = currentIndex.coerceIn(0, entries.lastIndex)
+    return QueueState(entries = entries + newEntry, currentIndex = safeCurrent)
+  }
+
+  fun refreshTrackMetadata(
+    entries: List<QueueEntry>,
+    tracksById: Map<String, TrackItem>,
+  ): List<QueueEntry> =
+    entries.map { entry ->
+      val latest = tracksById[entry.track.id]
+      if (latest != null && latest != entry.track) entry.copy(track = latest) else entry
+    }
+}

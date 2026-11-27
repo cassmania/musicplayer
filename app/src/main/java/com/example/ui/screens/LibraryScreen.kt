@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,7 +31,11 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -65,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.LanguageMode
+import com.example.model.LibrarySorter
 import com.example.model.LibraryTab
 import com.example.model.PlaylistItem
 import com.example.model.SortOrder
@@ -77,6 +83,9 @@ import com.example.ui.theme.LocalMacAmpSkin
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.MacAmpUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun LibraryScreen(
@@ -85,6 +94,7 @@ fun LibraryScreen(
   onToggleSearch: () -> Unit,
   onSearchQueryChange: (String) -> Unit,
   onSortOrderChange: (SortOrder) -> Unit,
+  onToggleSortDirection: () -> Unit,
   onPlayTracks: (List<TrackItem>, Int, Boolean) -> Unit,
   onToggleFavorite: (String) -> Unit,
   onOpenCollection: (title: String, tracks: List<TrackItem>, showPlayCounts: Boolean) -> Unit,
@@ -96,6 +106,8 @@ fun LibraryScreen(
   onCreatePlaylist: (String, List<String>) -> Unit,
   onAddTrackToPlaylist: (Long, String) -> Unit,
   onDeletePlaylist: (Long) -> Unit,
+  onPlayNext: (TrackItem) -> Unit,
+  onAddToQueue: (TrackItem) -> Unit,
   onShareTrack: (TrackItem) -> Unit,
   onToggleMultiSelect: () -> Unit,
   onToggleTrackSelect: (String) -> Unit,
@@ -185,6 +197,7 @@ fun LibraryScreen(
           state = state,
           isEn = isEn,
           onSortOrderChange = onSortOrderChange,
+          onToggleSortDirection = onToggleSortDirection,
           onPlayTracks = onPlayTracks,
           onToggleFavorite = onToggleFavorite,
           onMoreClick = { contextTrack = it },
@@ -213,18 +226,38 @@ fun LibraryScreen(
             onOpenCollection(folderName, tracks, false)
           },
         )
-      LibraryTab.ALBUMS ->
+      LibraryTab.ALBUMS -> {
+        val sortedAlbums =
+          state.tracks
+            .groupBy { it.album }
+            .entries
+            .sortedBy { it.key.lowercase() }
         GroupedGridContent(
-          items = state.tracks.groupBy { it.album }.entries.toList(),
+          items = sortedAlbums,
           icon = Icons.Rounded.Album,
-          onOpenGroup = { title, list -> onOpenCollection(title, list, false) },
+          onOpenGroup = { title, list ->
+            onOpenCollection(title, list.sortedBy { it.title.lowercase() }, false)
+          },
         )
-      LibraryTab.ARTISTS ->
+      }
+      LibraryTab.ARTISTS -> {
+        val sortedArtists =
+          state.tracks
+            .groupBy { it.artist }
+            .entries
+            .sortedBy { it.key.lowercase() }
         GroupedGridContent(
-          items = state.tracks.groupBy { it.artist }.entries.toList(),
+          items = sortedArtists,
           icon = Icons.Rounded.Person,
-          onOpenGroup = { title, list -> onOpenCollection(title, list, false) },
+          onOpenGroup = { title, list ->
+            onOpenCollection(
+              title,
+              list.sortedWith(compareBy<TrackItem> { it.album.lowercase() }.thenBy { it.title.lowercase() }),
+              false,
+            )
+          },
         )
+      }
     }
   }
 
@@ -232,7 +265,16 @@ fun LibraryScreen(
     TrackContextDialog(
       track = track,
       playlists = state.playlists,
+      isEn = isEn,
       onDismiss = { contextTrack = null },
+      onPlayNext = {
+        onPlayNext(track)
+        contextTrack = null
+      },
+      onAddToQueue = {
+        onAddToQueue(track)
+        contextTrack = null
+      },
       onToggleFavorite = {
         onToggleFavorite(track.id)
         contextTrack = null
@@ -278,7 +320,7 @@ private fun ForYouContent(
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(bottom = 148.dp),
+    contentPadding = PaddingValues(bottom = 20.dp),
     verticalArrangement = Arrangement.spacedBy(20.dp),
   ) {
     // Top Featured Carousel
@@ -564,6 +606,7 @@ private fun SongsContent(
   state: MacAmpUiState,
   isEn: Boolean,
   onSortOrderChange: (SortOrder) -> Unit,
+  onToggleSortDirection: () -> Unit,
   onPlayTracks: (List<TrackItem>, Int, Boolean) -> Unit,
   onToggleFavorite: (String) -> Unit,
   onMoreClick: (TrackItem) -> Unit,
@@ -571,12 +614,13 @@ private fun SongsContent(
   onToggleTrackSelect: (String) -> Unit,
   onSaveSelectedAsPlaylist: () -> Unit,
 ) {
+  val skin = LocalMacAmpSkin.current
   val list = state.sortedFilteredTracks
   var showSortMenu by remember { mutableStateOf(false) }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(bottom = 148.dp),
+    contentPadding = PaddingValues(bottom = 20.dp),
   ) {
     item {
       Row(
@@ -595,23 +639,146 @@ private fun SongsContent(
           }
         }
         Box {
-          IconButton(onClick = { showSortMenu = true }, modifier = Modifier.minimumInteractiveComponentSize()) {
-            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "정렬", tint = TextPrimary)
+          Row(
+            modifier =
+              Modifier
+                .heightIn(min = 48.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.09f))
+                .border(0.8.dp, skin.accent.copy(alpha = 0.45f), CircleShape)
+                .clickable { showSortMenu = true }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("library_sort_menu_button"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Rounded.Sort,
+              contentDescription = if (isEn) "Sort Options" else "정렬 옵션",
+              tint = skin.accent,
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text = if (isEn) state.sortOrder.labelEn else state.sortOrder.labelKo,
+              style = MaterialTheme.typography.labelLarge,
+              color = TextPrimary,
+              maxLines = 1,
+            )
+            Icon(
+              imageVector = Icons.Rounded.ArrowDropDown,
+              contentDescription = null,
+              tint = TextSecondary,
+              modifier = Modifier.size(18.dp),
+            )
           }
           DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
             SortOrder.entries.forEach { order ->
+              val isSelected = state.sortOrder == order
               DropdownMenuItem(
-                text = { Text(if (isEn) order.labelEn else order.labelKo) },
+                text = {
+                  Text(
+                    text = if (isEn) order.labelEn else order.labelKo,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                  )
+                },
+                trailingIcon = {
+                  if (isSelected) {
+                    Icon(
+                      imageVector = Icons.Rounded.Check,
+                      contentDescription = null,
+                      tint = skin.accent,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                },
                 onClick = {
                   onSortOrderChange(order)
                   showSortMenu = false
                 },
+                modifier = Modifier.testTag("sort_menu_${order.name.lowercase()}"),
               )
             }
           }
         }
-        IconButton(onClick = onToggleMultiSelect, modifier = Modifier.minimumInteractiveComponentSize()) {
-          Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "다중 선택", tint = TextPrimary)
+        IconButton(
+          onClick = onToggleSortDirection,
+          modifier =
+            Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("library_sort_direction_button"),
+        ) {
+          Icon(
+            imageVector =
+              if (state.sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+            contentDescription =
+              if (state.sortAscending) {
+                if (isEn) "Sort ascending" else "오름차순 정렬"
+              } else {
+                if (isEn) "Sort descending" else "내림차순 정렬"
+              },
+            tint = skin.accent,
+          )
+        }
+        IconButton(
+          onClick = onToggleMultiSelect,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("library_multiselect_button"),
+        ) {
+          Icon(
+            Icons.AutoMirrored.Rounded.QueueMusic,
+            contentDescription = if (isEn) "Multi-select" else "다중 선택",
+            tint = TextPrimary,
+          )
+        }
+      }
+    }
+
+    // Quick-access Sort Chips (Date Added, Album, Artist, Title, Most Played, Recent)
+    item {
+      Row(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        SortOrder.entries.forEach { order ->
+          val selected = state.sortOrder == order
+          Row(
+            modifier =
+              Modifier
+                .heightIn(min = 48.dp)
+                .clip(CircleShape)
+                .background(
+                  if (selected) skin.accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f),
+                )
+                .border(
+                  width = 0.8.dp,
+                  color = if (selected) skin.accent else Color.White.copy(alpha = 0.14f),
+                  shape = CircleShape,
+                )
+                .clickable { onSortOrderChange(order) }
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("sort_chip_${order.name.lowercase()}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              text = if (isEn) order.labelEn else order.labelKo,
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+              color = if (selected) Color.White else TextSecondary,
+            )
+            if (selected) {
+              Icon(
+                imageVector =
+                  if (state.sortAscending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                contentDescription = null,
+                tint = skin.accent,
+                modifier = Modifier.size(14.dp),
+              )
+            }
+          }
         }
       }
     }
@@ -626,6 +793,13 @@ private fun SongsContent(
     }
 
     itemsIndexed(list, key = { _, t -> t.id }) { idx, track ->
+      val subtitleOverride =
+        when (state.sortOrder) {
+          SortOrder.ALBUM -> "${track.album} · ${track.artist}"
+          SortOrder.DATE_ADDED ->
+            "${track.artist} · ${formatTrackDateAdded(LibrarySorter.effectiveDateAdded(track), isEn)}"
+          else -> null
+        }
       if (state.isMultiSelectMode) {
         val checked = track.id in state.selectedTrackIds
         Row(
@@ -639,20 +813,26 @@ private fun SongsContent(
           Icon(
             imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
             contentDescription = null,
-            tint = if (checked) LocalMacAmpSkin.current.accent else TextSecondary,
+            tint = if (checked) skin.accent else TextSecondary,
           )
           Spacer(Modifier.width(12.dp))
           SquircleArtwork(track = track, size = 46.dp, cornerRadius = 11.dp)
           Spacer(Modifier.width(12.dp))
           Column {
             Text(track.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-            Text(track.artist, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Text(
+              text = subtitleOverride ?: track.artist,
+              style = MaterialTheme.typography.bodyMedium,
+              color = TextSecondary,
+            )
           }
         }
       } else {
         TrackListRow(
           track = track,
           isActive = state.playback.currentTrack?.id == track.id,
+          showPlayCount = state.sortOrder == SortOrder.MOST_PLAYED,
+          subtitleOverride = subtitleOverride,
           onClick = { onPlayTracks(list, idx, false) },
           onFavoriteClick = { onToggleFavorite(track.id) },
           onMoreClick = { onMoreClick(track) },
@@ -661,6 +841,12 @@ private fun SongsContent(
       }
     }
   }
+}
+
+private fun formatTrackDateAdded(timestampMs: Long, isEn: Boolean): String {
+  if (timestampMs <= 0L) return if (isEn) "Unknown date" else "날짜 없음"
+  val pattern = if (isEn) "MMM d, yyyy" else "yyyy.MM.dd"
+  return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestampMs))
 }
 
 @Composable
@@ -673,7 +859,7 @@ private fun PlaylistsContent(
 ) {
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 148.dp),
+    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     item {
@@ -739,7 +925,7 @@ private fun FoldersVaultContent(
   val grouped = state.tracks.groupBy { it.folderName }.entries.toList()
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 148.dp),
+    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     item {
@@ -820,7 +1006,7 @@ private fun GroupedGridContent(
 ) {
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 148.dp),
+    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
     items(items, key = { it.key }) { (name, tracks) ->
@@ -907,7 +1093,10 @@ private fun SectionHeaderRow(title: String, onHeaderClick: () -> Unit) {
 private fun TrackContextDialog(
   track: TrackItem,
   playlists: List<PlaylistItem>,
+  isEn: Boolean,
   onDismiss: () -> Unit,
+  onPlayNext: () -> Unit,
+  onAddToQueue: () -> Unit,
   onToggleFavorite: () -> Unit,
   onAddToPlaylist: (Long) -> Unit,
   onShare: () -> Unit,
@@ -917,14 +1106,30 @@ private fun TrackContextDialog(
     title = { Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = onPlayNext, modifier = Modifier.fillMaxWidth()) {
+          Text(if (isEn) "Play Next" else "다음 곡으로 재생")
+        }
+        TextButton(onClick = onAddToQueue, modifier = Modifier.fillMaxWidth()) {
+          Text(if (isEn) "Add to Queue" else "재생 대기열에 추가")
+        }
         TextButton(onClick = onToggleFavorite, modifier = Modifier.fillMaxWidth()) {
-          Text(if (track.isFavorite) "즐겨찾기에서 제거" else "즐겨찾기에 추가")
+          Text(
+            if (track.isFavorite) {
+              if (isEn) "Remove from Favorites" else "즐겨찾기에서 제거"
+            } else {
+              if (isEn) "Add to Favorites" else "즐겨찾기에 추가"
+            },
+          )
         }
         TextButton(onClick = onShare, modifier = Modifier.fillMaxWidth()) {
-          Text("음악 파일 / 정보 전송(공유)")
+          Text(if (isEn) "Share Track" else "음악 파일 / 정보 전송(공유)")
         }
         if (playlists.isNotEmpty()) {
-          Text("재생목록에 추가", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+          Text(
+            text = if (isEn) "Add to Playlist" else "재생목록에 추가",
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary,
+          )
           playlists.forEach { pl ->
             Row(
               modifier = Modifier.fillMaxWidth().clickable { onAddToPlaylist(pl.id) }.padding(vertical = 8.dp),
@@ -938,7 +1143,7 @@ private fun TrackContextDialog(
         }
       }
     },
-    confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+    confirmButton = { TextButton(onClick = onDismiss) { Text(if (isEn) "Close" else "닫기") } },
   )
 }
 

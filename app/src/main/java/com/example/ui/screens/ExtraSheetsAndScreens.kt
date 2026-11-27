@@ -104,7 +104,6 @@ fun OtaUpdateScreen(
     modifier =
       modifier
         .fillMaxSize()
-        .navigationBarsPadding()
         .verticalScroll(rememberScrollState())
         .padding(bottom = 28.dp),
   ) {
@@ -262,7 +261,6 @@ fun MusicRecapScreen(
     modifier =
       modifier
         .fillMaxSize()
-        .navigationBarsPadding()
         .verticalScroll(rememberScrollState())
         .padding(bottom = 28.dp),
   ) {

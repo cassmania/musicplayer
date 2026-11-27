@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
@@ -75,6 +76,7 @@ fun NowPlayingScreen(
   onCycleRepeat: () -> Unit,
   onToggleFavorite: (String) -> Unit,
   onOpenEqualizer: () -> Unit,
+  onOpenQueue: () -> Unit,
   onOpenSleepTimer: () -> Unit,
   onShareTrack: () -> Unit,
   modifier: Modifier = Modifier,
@@ -292,11 +294,31 @@ fun NowPlayingScreen(
           )
         }
 
-        Text(
-          text = if (state.settings.eqEnabled) "RUST EQ ON" else "BYPASS",
-          style = MaterialTheme.typography.labelSmall,
-          color = TextSecondary,
-        )
+        Row(
+          modifier =
+            Modifier
+              .clip(CircleShape)
+              .clickable(onClick = onOpenQueue)
+              .padding(horizontal = 10.dp, vertical = 6.dp)
+              .testTag("now_playing_queue_button"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+            contentDescription = if (isEn) "Playback queue" else "재생 대기열",
+            tint = skin.accent,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text =
+              if (isEn) "Queue (${pb.upcomingEntries.size})"
+              else "대기열 (${pb.upcomingEntries.size})",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = TextPrimary,
+          )
+        }
 
         Row(
           modifier =

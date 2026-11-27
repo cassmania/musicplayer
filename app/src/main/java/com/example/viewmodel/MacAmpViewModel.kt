@@ -13,10 +13,13 @@ import androidx.media3.session.SessionToken
 import com.example.data.MacAmpDatabase
 import com.example.data.MusicRepository
 import com.example.data.SettingsStore
+import com.example.lyrics.LyricsRepository
 import com.example.model.BuiltinCatalog
 import com.example.model.EqPresetModel
 import com.example.model.LanguageMode
+import com.example.model.LibrarySorter
 import com.example.model.LibraryTab
+import com.example.model.LyricsState
 import com.example.model.PlayerSettings
 import com.example.model.PlaylistItem
 import com.example.model.RepeatMode
@@ -26,7 +29,13 @@ import com.example.model.TrackItem
 import com.example.model.VideoItem
 import com.example.ota.OtaCheckResult
 import com.example.ota.OtaUpdateManager
+import com.example.playback.AudioFxTelemetry
+import com.example.playback.CrossfadeStatus
+import com.example.playback.CrossfadeTelemetry
 import com.example.playback.MacAmpPlaybackService
+import com.example.playback.Media3AudioFxStatus
+import com.example.playback.QueueEntry
+import com.example.playback.QueueManager
 import com.example.rust.RustAudioBridge
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
@@ -36,6 +45,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -44,13 +54,31 @@ import kotlinx.coroutines.launch
 data class PlaybackUiState(
   val currentTrack: TrackItem? = null,
   val queue: List<TrackItem> = emptyList(),
+  val queueEntries: List<QueueEntry> = emptyList(),
+  val currentQueueIndex: Int = 0,
   val isPlaying: Boolean = false,
   val positionMs: Long = 0L,
   val durationMs: Long = 0L,
   val shuffleEnabled: Boolean = false,
   val repeatMode: RepeatMode = RepeatMode.ALL,
   val sleepTimerRemainingSec: Int? = null,
-)
+) {
+  val upcomingEntries: List<QueueEntry>
+    get() =
+      if (currentQueueIndex in queueEntries.indices && currentQueueIndex + 1 < queueEntries.size) {
+        queueEntries.subList(currentQueueIndex + 1, queueEntries.size)
+      } else {
+        emptyList()
+      }
+
+  val previousEntries: List<QueueEntry>
+    get() =
+      if (currentQueueIndex in 1..queueEntries.size) {
+        queueEntries.subList(0, currentQueueIndex.coerceAtMost(queueEntries.size))
+      } else {
+        emptyList()
+      }
+}
 
 data class MacAmpUiState(
   val tracks: List<TrackItem> = emptyList(),
@@ -62,6 +90,7 @@ data class MacAmpUiState(
   val playback: PlaybackUiState = PlaybackUiState(),
   val selectedTab: LibraryTab = LibraryTab.FOR_YOU,
   val sortOrder: SortOrder = SortOrder.TITLE,
+  val sortAscending: Boolean = true,
   val searchQuery: String = "",
   val isSearchVisible: Boolean = false,
   val selectedTrackIds: Set<String> = emptySet(),
@@ -70,6 +99,9 @@ data class MacAmpUiState(
   val isCheckingOta: Boolean = false,
   val isScanning: Boolean = false,
   val snackbarMessage: String? = null,
+  val lyricsState: LyricsState = LyricsState.Idle,
+  val audioFxStatus: Media3AudioFxStatus = Media3AudioFxStatus(),
+  val crossfadeStatus: CrossfadeStatus = CrossfadeStatus(),
   val rustEngineBanner: String = RustAudioBridge.engineBanner(),
 ) {
   val activeSkin: SkinThemeModel
@@ -85,29 +117,14 @@ data class MacAmpUiState(
     get() = tracks.sortedByDescending { it.playCount }
 
   val sortedFilteredTracks: List<TrackItem>
-    get() {
-      val q = searchQuery.trim().lowercase()
-      val filtered =
-        if (q.isEmpty()) tracks
-        else tracks.filter {
-          it.title.lowercase().contains(q) ||
-            it.artist.lowercase().contains(q) ||
-            it.album.lowercase().contains(q) ||
-            it.folderName.lowercase().contains(q)
-        }
-      return when (sortOrder) {
-        SortOrder.TITLE -> filtered.sortedBy { it.title.lowercase() }
-        SortOrder.ARTIST -> filtered.sortedBy { it.artist.lowercase() }
-        SortOrder.MOST_PLAYED -> filtered.sortedByDescending { it.playCount }
-        SortOrder.RECENT -> filtered.sortedByDescending { it.lastPlayedAt }
-      }
-    }
+    get() = LibrarySorter.sortAndFilter(tracks, searchQuery, sortOrder, sortAscending)
 }
 
 class MacAmpViewModel(application: Application) : AndroidViewModel(application) {
   private val db = MacAmpDatabase.getInstance(application)
   private val settingsStore = SettingsStore(application)
   private val repository = MusicRepository(application, db, settingsStore)
+  private val lyricsRepository = LyricsRepository(db)
   val otaManager = OtaUpdateManager(application, db, settingsStore)
 
   private val builtinPresets = RustAudioBridge.loadBuiltinPresets()
@@ -116,16 +133,17 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   private val navFilterFlow = MutableStateFlow(NavFilterState())
   private val otaFlow = MutableStateFlow<OtaCheckResult?>(null)
   private val loadingFlagsFlow = MutableStateFlow(LoadingFlags())
+  private val lyricsFlow = MutableStateFlow<LyricsState>(LyricsState.Idle)
 
   private var controllerFuture: ListenableFuture<MediaController>? = null
   private var mediaController: MediaController? = null
   private var sleepTimerJob: Job? = null
+  private var lyricsFetchJob: Job? = null
   private var pendingPlayRequest: Triple<List<TrackItem>, Int, Boolean>? = null
   private var hasAutoStarted = false
 
   private data class NavFilterState(
     val selectedTab: LibraryTab = LibraryTab.FOR_YOU,
-    val sortOrder: SortOrder = SortOrder.TITLE,
     val searchQuery: String = "",
     val isSearchVisible: Boolean = false,
     val selectedTrackIds: Set<String> = emptySet(),
@@ -157,16 +175,34 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     val otaPresets: List<EqPresetModel>,
   )
 
+  private data class AuxiliaryState(
+    val ota: OtaCheckResult?,
+    val flags: LoadingFlags,
+    val lyrics: LyricsState,
+    val audioFx: Media3AudioFxStatus,
+    val crossfade: CrossfadeStatus,
+  )
+
   val uiState: StateFlow<MacAmpUiState> =
     combine(
       libraryCombined,
       settingsStore.settingsFlow,
       playbackFlow,
       navFilterFlow,
-      combine(otaFlow, loadingFlagsFlow) { ota, flags -> ota to flags },
-    ) { lib, settings, playback, nav, (ota, flags) ->
+      combine(
+        otaFlow,
+        loadingFlagsFlow,
+        lyricsFlow,
+        AudioFxTelemetry.status,
+        CrossfadeTelemetry.status,
+      ) { ota, flags, lyrics, audioFx, crossfade ->
+        AuxiliaryState(ota, flags, lyrics, audioFx, crossfade)
+      },
+    ) { lib, settings, playback, nav, aux ->
+      val tracksById = lib.tracks.associateBy { it.id }
+      val refreshedEntries = QueueManager.refreshTrackMetadata(playback.queueEntries, tracksById)
       val current =
-        playback.currentTrack?.let { cur -> lib.tracks.firstOrNull { it.id == cur.id } ?: cur }
+        playback.currentTrack?.let { cur -> tracksById[cur.id] ?: cur }
           ?: lib.tracks.firstOrNull()
       MacAmpUiState(
         tracks = lib.tracks,
@@ -175,17 +211,26 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         skins = BuiltinCatalog.defaultSkins + lib.otaThemes,
         eqPresets = builtinPresets + lib.otaPresets,
         settings = settings,
-        playback = playback.copy(currentTrack = current),
+        playback =
+          playback.copy(
+            currentTrack = current,
+            queueEntries = refreshedEntries,
+            queue = refreshedEntries.map { it.track },
+          ),
         selectedTab = nav.selectedTab,
-        sortOrder = nav.sortOrder,
+        sortOrder = settings.librarySortOrder,
+        sortAscending = settings.librarySortAscending,
         searchQuery = nav.searchQuery,
         isSearchVisible = nav.isSearchVisible,
         selectedTrackIds = nav.selectedTrackIds,
         isMultiSelectMode = nav.isMultiSelectMode,
-        otaStatus = ota,
-        isCheckingOta = flags.isCheckingOta,
-        isScanning = flags.isScanning,
-        snackbarMessage = flags.snackbarMessage,
+        otaStatus = aux.ota,
+        isCheckingOta = aux.flags.isCheckingOta,
+        isScanning = aux.flags.isScanning,
+        snackbarMessage = aux.flags.snackbarMessage,
+        lyricsState = aux.lyrics,
+        audioFxStatus = aux.audioFx,
+        crossfadeStatus = aux.crossfade,
       )
     }.stateIn(
       scope = viewModelScope,
@@ -204,8 +249,65 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       val settings = settingsStore.settingsFlow.first()
       checkOtaUpdates(silent = true, customUrl = settings.customOtaFeedUrl, bundleVer = settings.installedBundleVersion)
     }
+    observeTrackForLyrics()
     connectMediaController()
     startPlaybackPolling()
+  }
+
+  private fun observeTrackForLyrics() {
+    viewModelScope.launch {
+      combine(repository.tracksFlow, playbackFlow) { tracks, playback ->
+        playback.currentTrack?.let { cur -> tracks.firstOrNull { it.id == cur.id } ?: cur }
+          ?: tracks.firstOrNull()
+      }
+        .distinctUntilChangedBy { it?.id }
+        .collect { track ->
+          if (track != null) {
+            fetchLyricsForTrack(track)
+          } else {
+            lyricsFetchJob?.cancel()
+            lyricsFlow.value = LyricsState.Idle
+          }
+        }
+    }
+  }
+
+  fun refreshLyrics(customTitle: String? = null, customArtist: String? = null) {
+    val track = uiState.value.playback.currentTrack ?: return
+    fetchLyricsForTrack(
+      track = track,
+      customTitle = customTitle,
+      customArtist = customArtist,
+      forceRefresh = true,
+    )
+  }
+
+  private fun fetchLyricsForTrack(
+    track: TrackItem,
+    customTitle: String? = null,
+    customArtist: String? = null,
+    forceRefresh: Boolean = false,
+  ) {
+    lyricsFetchJob?.cancel()
+    val queryTitle = customTitle?.trim()?.takeIf { it.isNotEmpty() } ?: track.title
+    val queryArtist = customArtist?.trim() ?: track.artist
+    lyricsFlow.value =
+      LyricsState.Loading(
+        trackId = track.id,
+        queryTitle = queryTitle,
+        queryArtist = queryArtist,
+      )
+    lyricsFetchJob =
+      viewModelScope.launch {
+        val result =
+          lyricsRepository.fetchLyrics(
+            track = track,
+            customTitle = customTitle,
+            customArtist = customArtist,
+            forceRefresh = forceRefresh,
+          )
+        lyricsFlow.value = result
+      }
   }
 
   private fun connectMediaController() {
@@ -218,7 +320,8 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         runCatching {
           val controller = future.get()
           mediaController = controller
-          controller.repeatMode = Player.REPEAT_MODE_ALL
+          controller.repeatMode = playbackFlow.value.repeatMode.toMedia3RepeatMode()
+          controller.shuffleModeEnabled = playbackFlow.value.shuffleEnabled
           pendingPlayRequest?.let { (tracks, idx, shuffle) ->
             pendingPlayRequest = null
             playTracks(tracks, idx, shuffle)
@@ -229,16 +332,30 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
                 playbackFlow.update { it.copy(isPlaying = isPlaying) }
               }
 
+              override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                playbackFlow.update { it.copy(shuffleEnabled = shuffleModeEnabled) }
+              }
+
+              override fun onRepeatModeChanged(repeatMode: Int) {
+                playbackFlow.update { it.copy(repeatMode = repeatMode.toAppRepeatMode()) }
+              }
+
               override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val controllerIdx = controller.currentMediaItemIndex
                 val trackId = mediaItem?.mediaId ?: return
-                val matched = uiState.value.tracks.firstOrNull { it.id == trackId }
+                val entryTrack = playbackFlow.value.queueEntries.getOrNull(controllerIdx)?.track
+                val matched = entryTrack ?: uiState.value.tracks.firstOrNull { it.id == trackId }
+                playbackFlow.update { state ->
+                  val safeIdx =
+                    if (controllerIdx in state.queueEntries.indices) controllerIdx
+                    else state.currentQueueIndex
+                  state.copy(
+                    currentTrack = matched ?: state.currentTrack,
+                    currentQueueIndex = safeIdx,
+                    durationMs = controller.duration.coerceAtLeast(matched?.durationMs ?: state.durationMs),
+                  )
+                }
                 if (matched != null) {
-                  playbackFlow.update {
-                    it.copy(
-                      currentTrack = matched,
-                      durationMs = controller.duration.coerceAtLeast(matched.durationMs),
-                    )
-                  }
                   viewModelScope.launch { repository.recordTrackPlayed(matched.id) }
                 }
               }
@@ -257,26 +374,15 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         if (controller != null) {
           val dur = controller.duration.coerceAtLeast(0L)
           val pos = controller.currentPosition.coerceAtLeast(0L)
-          val s = uiState.value.settings
-          // Smooth crossfade volume ramp at tail when EQ is off
-          if (s.crossfadeEnabled && !s.eqEnabled && controller.isPlaying && dur > 3000L) {
-            val fadeMs = s.crossfadeDurationSec * 1000L
-            val remaining = dur - pos
-            if (remaining in 1..fadeMs) {
-              controller.volume = (remaining.toFloat() / fadeMs.toFloat()).coerceIn(0.15f, 1f)
-            } else if (pos < fadeMs) {
-              controller.volume = (pos.toFloat() / fadeMs.toFloat()).coerceIn(0.25f, 1f)
-            } else {
-              controller.volume = 1f
-            }
-          } else if (controller.volume != 1f) {
-            controller.volume = 1f
-          }
+          val activeIndex = controller.currentMediaItemIndex
           playbackFlow.update {
+            val safeIdx =
+              if (activeIndex in it.queueEntries.indices) activeIndex else it.currentQueueIndex
             it.copy(
               isPlaying = controller.isPlaying,
               positionMs = pos,
               durationMs = if (dur > 0L) dur else (it.currentTrack?.durationMs ?: 0L),
+              currentQueueIndex = safeIdx,
             )
           }
         }
@@ -289,11 +395,14 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     if (tracks.isEmpty()) return
     val ordered = if (shuffle) tracks.shuffled() else tracks
     val idx = if (shuffle) 0 else startIndex.coerceIn(0, ordered.lastIndex)
-    val target = ordered[idx]
+    val qState = QueueManager.createQueue(ordered, idx)
+    val target = qState.currentEntry?.track ?: ordered[idx]
     playbackFlow.update {
       it.copy(
         currentTrack = target,
-        queue = ordered,
+        queue = qState.tracks,
+        queueEntries = qState.entries,
+        currentQueueIndex = qState.currentIndex,
         shuffleEnabled = shuffle,
         isPlaying = true,
         positionMs = 0L,
@@ -307,24 +416,191 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       pendingPlayRequest = Triple(ordered, idx, shuffle)
       return
     }
-    val mediaItems =
-      ordered.map { t ->
-        MediaItem.Builder()
-          .setMediaId(t.id)
-          .setUri(t.uriString)
-          .setMediaMetadata(
-            MediaMetadata.Builder()
-              .setTitle(t.title)
-              .setArtist(t.artist)
-              .setAlbumTitle(t.album)
-              .build(),
-          )
-          .build()
-      }
+    val mediaItems = ordered.map { it.toMediaItem() }
     controller.shuffleModeEnabled = shuffle
+    controller.repeatMode = playbackFlow.value.repeatMode.toMedia3RepeatMode()
     controller.setMediaItems(mediaItems, idx, 0L)
     controller.prepare()
     controller.play()
+  }
+
+  private fun TrackItem.toMediaItem(): MediaItem =
+    MediaItem.Builder()
+      .setMediaId(id)
+      .setUri(uriString)
+      .setMediaMetadata(
+        MediaMetadata.Builder()
+          .setTitle(title)
+          .setArtist(artist)
+          .setAlbumTitle(album)
+          .build(),
+      )
+      .build()
+
+  fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+    val current = playbackFlow.value
+    if (fromIndex !in current.queueEntries.indices || toIndex !in current.queueEntries.indices || fromIndex == toIndex) {
+      return
+    }
+    val updated = QueueManager.moveItem(current.queueEntries, current.currentQueueIndex, fromIndex, toIndex)
+    playbackFlow.update {
+      it.copy(
+        queue = updated.tracks,
+        queueEntries = updated.entries,
+        currentQueueIndex = updated.currentIndex,
+      )
+    }
+    pendingPlayRequest =
+      pendingPlayRequest?.let { Triple(updated.tracks, updated.currentIndex, it.third) }
+
+    mediaController?.let { controller ->
+      if (
+        controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS) &&
+          fromIndex in 0 until controller.mediaItemCount &&
+          toIndex in 0 until controller.mediaItemCount
+      ) {
+        controller.moveMediaItem(fromIndex, toIndex)
+      }
+    }
+  }
+
+  fun removeQueueItem(index: Int) {
+    val current = playbackFlow.value
+    if (index !in current.queueEntries.indices || index == current.currentQueueIndex) {
+      return
+    }
+    val removedTitle = current.queueEntries[index].track.title
+    val updated = QueueManager.removeItem(current.queueEntries, current.currentQueueIndex, index)
+    playbackFlow.update {
+      it.copy(
+        queue = updated.tracks,
+        queueEntries = updated.entries,
+        currentQueueIndex = updated.currentIndex,
+      )
+    }
+    pendingPlayRequest =
+      pendingPlayRequest?.let { Triple(updated.tracks, updated.currentIndex, it.third) }
+
+    mediaController?.let { controller ->
+      if (
+        controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS) &&
+          index in 0 until controller.mediaItemCount &&
+          index != controller.currentMediaItemIndex
+      ) {
+        controller.removeMediaItem(index)
+      }
+    }
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    showMessage(
+      if (isEn) "Removed \"$removedTitle\" from queue" else "'$removedTitle' 곡을 대기열에서 제거했습니다",
+    )
+  }
+
+  fun clearUpcomingQueue() {
+    val current = playbackFlow.value
+    val upcomingCount = current.upcomingEntries.size
+    if (upcomingCount == 0) return
+    val curIdx = current.currentQueueIndex
+    val updated = QueueManager.clearUpcoming(current.queueEntries, curIdx)
+    playbackFlow.update {
+      it.copy(
+        queue = updated.tracks,
+        queueEntries = updated.entries,
+        currentQueueIndex = updated.currentIndex,
+      )
+    }
+    pendingPlayRequest =
+      pendingPlayRequest?.let { Triple(updated.tracks, updated.currentIndex, it.third) }
+
+    mediaController?.let { controller ->
+      val removeStart = curIdx + 1
+      if (
+        controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS) &&
+          removeStart in 1 until controller.mediaItemCount
+      ) {
+        controller.removeMediaItems(removeStart, controller.mediaItemCount)
+      }
+    }
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    showMessage(
+      if (isEn) "Cleared $upcomingCount upcoming songs" else "예정된 ${upcomingCount}곡을 비웠습니다",
+    )
+  }
+
+  fun playQueueIndex(index: Int) {
+    val current = playbackFlow.value
+    val targetEntry = current.queueEntries.getOrNull(index) ?: return
+    val controller = mediaController
+    if (controller == null || controller.mediaItemCount == 0) {
+      playTracks(current.queue, index, current.shuffleEnabled)
+      return
+    }
+    if (index in 0 until controller.mediaItemCount) {
+      playbackFlow.update {
+        it.copy(
+          currentTrack = targetEntry.track,
+          currentQueueIndex = index,
+          positionMs = 0L,
+          durationMs = targetEntry.track.durationMs,
+          isPlaying = true,
+        )
+      }
+      controller.seekToDefaultPosition(index)
+      controller.play()
+      viewModelScope.launch { repository.recordTrackPlayed(targetEntry.track.id) }
+    }
+  }
+
+  fun playNext(track: TrackItem) {
+    val current = playbackFlow.value
+    if (current.queueEntries.isEmpty()) {
+      playTracks(listOf(track), 0, false)
+      return
+    }
+    val insertAt = (current.currentQueueIndex + 1).coerceIn(0, current.queueEntries.size)
+    val updated = QueueManager.insertPlayNext(current.queueEntries, current.currentQueueIndex, track)
+    playbackFlow.update {
+      it.copy(
+        queue = updated.tracks,
+        queueEntries = updated.entries,
+        currentQueueIndex = updated.currentIndex,
+      )
+    }
+    mediaController?.let { controller ->
+      if (controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+        val safeInsert = insertAt.coerceIn(0, controller.mediaItemCount)
+        controller.addMediaItem(safeInsert, track.toMediaItem())
+      }
+    }
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    showMessage(
+      if (isEn) "Playing next: ${track.title}" else "다음 곡으로 예약됨: ${track.title}",
+    )
+  }
+
+  fun addToQueue(track: TrackItem) {
+    val current = playbackFlow.value
+    if (current.queueEntries.isEmpty()) {
+      playTracks(listOf(track), 0, false)
+      return
+    }
+    val updated = QueueManager.appendToEnd(current.queueEntries, current.currentQueueIndex, track)
+    playbackFlow.update {
+      it.copy(
+        queue = updated.tracks,
+        queueEntries = updated.entries,
+        currentQueueIndex = updated.currentIndex,
+      )
+    }
+    mediaController?.let { controller ->
+      if (controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+        controller.addMediaItem(track.toMediaItem())
+      }
+    }
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    showMessage(
+      if (isEn) "Added to queue: ${track.title}" else "재생 대기열에 추가됨: ${track.title}",
+    )
   }
 
   fun togglePlayPause() {
@@ -348,20 +624,43 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun skipNext() {
-    val controller = mediaController ?: return
+    val state = uiState.value
+    val activeList = state.playback.queue.ifEmpty { state.tracks }
+    val controller = mediaController
+    if (controller == null) {
+      if (activeList.isNotEmpty()) {
+        val idx = activeList.indexOfFirst { it.id == state.playback.currentTrack?.id }.coerceAtLeast(0)
+        playTracks(activeList, (idx + 1) % activeList.size, state.playback.shuffleEnabled)
+      }
+      return
+    }
     if (controller.hasNextMediaItem()) {
       controller.seekToNextMediaItem()
-    } else if (uiState.value.tracks.isNotEmpty()) {
-      playTracks(uiState.value.tracks, 0)
+    } else if (activeList.isNotEmpty()) {
+      playTracks(activeList, 0, state.playback.shuffleEnabled)
     }
   }
 
   fun skipPrevious() {
-    val controller = mediaController ?: return
+    val state = uiState.value
+    val activeList = state.playback.queue.ifEmpty { state.tracks }
+    val controller = mediaController
+    if (controller == null) {
+      if (activeList.isNotEmpty()) {
+        val idx = activeList.indexOfFirst { it.id == state.playback.currentTrack?.id }.coerceAtLeast(0)
+        val prevIdx = if (idx - 1 < 0) activeList.lastIndex else idx - 1
+        playTracks(activeList, prevIdx, state.playback.shuffleEnabled)
+      }
+      return
+    }
     if (controller.currentPosition > 3500L) {
       controller.seekTo(0L)
     } else if (controller.hasPreviousMediaItem()) {
       controller.seekToPreviousMediaItem()
+    } else if (activeList.isNotEmpty()) {
+      val idx = activeList.indexOfFirst { it.id == state.playback.currentTrack?.id }.coerceAtLeast(0)
+      val prevIdx = if (idx - 1 < 0) activeList.lastIndex else idx - 1
+      playTracks(activeList, prevIdx, state.playback.shuffleEnabled)
     }
   }
 
@@ -371,26 +670,44 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun toggleShuffle() {
-    val next = !uiState.value.playback.shuffleEnabled
-    mediaController?.shuffleModeEnabled = next
+    val next = !playbackFlow.value.shuffleEnabled
     playbackFlow.update { it.copy(shuffleEnabled = next) }
+    mediaController?.let { controller ->
+      if (controller.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE)) {
+        controller.shuffleModeEnabled = next
+      }
+    }
+    pendingPlayRequest = pendingPlayRequest?.let { (tracks, idx, _) -> Triple(tracks, idx, next) }
   }
 
   fun cycleRepeatMode() {
     val next =
-      when (uiState.value.playback.repeatMode) {
+      when (playbackFlow.value.repeatMode) {
         RepeatMode.OFF -> RepeatMode.ALL
         RepeatMode.ALL -> RepeatMode.ONE
         RepeatMode.ONE -> RepeatMode.OFF
       }
-    mediaController?.repeatMode =
-      when (next) {
-        RepeatMode.OFF -> Player.REPEAT_MODE_OFF
-        RepeatMode.ALL -> Player.REPEAT_MODE_ALL
-        RepeatMode.ONE -> Player.REPEAT_MODE_ONE
-      }
     playbackFlow.update { it.copy(repeatMode = next) }
+    mediaController?.let { controller ->
+      if (controller.isCommandAvailable(Player.COMMAND_SET_REPEAT_MODE)) {
+        controller.repeatMode = next.toMedia3RepeatMode()
+      }
+    }
   }
+
+  private fun RepeatMode.toMedia3RepeatMode(): Int =
+    when (this) {
+      RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+      RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+      RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+    }
+
+  private fun Int.toAppRepeatMode(): RepeatMode =
+    when (this) {
+      Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+      Player.REPEAT_MODE_ALL -> RepeatMode.ALL
+      else -> RepeatMode.OFF
+    }
 
   fun startSleepTimer(minutes: Int) {
     sleepTimerJob?.cancel()
@@ -413,7 +730,23 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun selectTab(tab: LibraryTab) = navFilterFlow.update { it.copy(selectedTab = tab) }
-  fun setSortOrder(order: SortOrder) = navFilterFlow.update { it.copy(sortOrder = order) }
+
+  fun setSortOrder(order: SortOrder) {
+    val currentOrder = uiState.value.sortOrder
+    val currentAsc = uiState.value.sortAscending
+    val nextAsc = if (order == currentOrder) !currentAsc else order.defaultAscending
+    viewModelScope.launch {
+      settingsStore.setLibrarySort(order, nextAsc)
+    }
+  }
+
+  fun toggleSortDirection() {
+    val currentOrder = uiState.value.sortOrder
+    val nextAsc = !uiState.value.sortAscending
+    viewModelScope.launch {
+      settingsStore.setLibrarySort(currentOrder, nextAsc)
+    }
+  }
   fun toggleSearchVisibility() =
     navFilterFlow.update {
       val next = !it.isSearchVisible
@@ -544,6 +877,13 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   fun setBassBoost(strength: Int) = updateEq { it.copy(bassBoost = strength.coerceIn(0, 1000)) }
   fun setVirtualizer(strength: Int) = updateEq { it.copy(virtualizer = strength.coerceIn(0, 1000)) }
 
+  fun resetEqualizerToFlat() {
+    val flat =
+      uiState.value.eqPresets.firstOrNull { it.id == "flat" }
+        ?: EqPresetModel("flat", "플랫", "Flat", List(10) { 0f }, 0, 0, 0)
+    selectEqPreset(flat)
+  }
+
   private fun updateEq(transform: (PlayerSettings) -> PlayerSettings) {
     val next = transform(uiState.value.settings)
     viewModelScope.launch {
@@ -567,17 +907,6 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   fun setConcurrentPlayback(v: Boolean) = viewModelScope.launch { settingsStore.setConcurrentPlayback(v) }
   fun setCrossfade(enabled: Boolean, sec: Int? = null) =
     viewModelScope.launch {
-      if (enabled && uiState.value.settings.eqEnabled) {
-        settingsStore.updateEqState(
-          enabled = false,
-          presetId = uiState.value.settings.activeEqPresetId,
-          is10Band = uiState.value.settings.is10BandMode,
-          bands10 = uiState.value.settings.customBands10,
-          reverbIndex = uiState.value.settings.reverbIndex,
-          bassBoost = uiState.value.settings.bassBoost,
-          virtualizer = uiState.value.settings.virtualizer,
-        )
-      }
       settingsStore.setCrossfade(enabled, sec)
     }
 
