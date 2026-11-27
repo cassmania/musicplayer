@@ -1,0 +1,14 @@
+{
+  "1.2.0": {
+    "minAppVersion": "1.0.0",
+    "bundleVersion": "2026.11.2",
+    "releaseNotes": "macOS Sequoia Glass 스킨 3종 및 하이파이 10밴드 EQ 프리셋 3종 추가",
+    "bundleTag": "v1.2.0-presets"
+  },
+  "1.1.0": {
+    "minAppVersion": "1.0.0",
+    "bundleVersion": "2026.11.1",
+    "releaseNotes": "초기 24종 스튜디오 EQ 프리셋 및 기본 스쿼클 스킨 10종",
+    "bundleTag": "v1.1.0-presets"
+  }
+}

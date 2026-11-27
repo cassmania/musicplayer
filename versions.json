@@ -1,0 +1,20 @@
+{
+  "1.2.0": {
+    "minAppVersion": "1.0.0",
+    "bundleVersion": "2026.11.2",
+    "releaseNotes": "macOS Sequoia Sonoma Glass 스킨 3종 및 하이파이 10밴드 EQ 프리셋 번들 추가",
+    "bundleTag": "v1.2.0-presets"
+  },
+  "1.1.0": {
+    "minAppVersion": "1.0.0",
+    "bundleVersion": "2026.11.1",
+    "releaseNotes": "초기 24종 스튜디오 EQ 프리셋 및 기본 스쿼클 스킨 10종",
+    "bundleTag": "v1.1.0-presets"
+  },
+  "1.0.0": {
+    "minAppVersion": "1.0.0",
+    "bundleVersion": "2026.10.0",
+    "releaseNotes": "MacAmp 최초 릴리스 (Rust 코어 엔진)",
+    "bundleTag": "v1.0.0"
+  }
+}

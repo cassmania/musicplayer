@@ -1,0 +1,6 @@
+{
+  "name": "MacAmp",
+  "description": "macOS squircle & glassmorphic mobile MP3 player powered by a Rust DSP/manifest core and Jetpack Compose Media3 playback with Obsidian-style OTA theme & EQ preset updates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

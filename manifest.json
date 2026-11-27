@@ -1,0 +1,17 @@
+{
+  "id": "macamp-rust-player",
+  "name": "MacAmp",
+  "version": "1.2.0",
+  "minAppVersion": "1.0.0",
+  "bundleVersion": "2026.11.2",
+  "description": "macOS squircle mobile MP3 player with Rust audio DSP core and Obsidian-style OTA theme & EQ preset bundles.",
+  "author": "MacAmp Audio Lab",
+  "isDesktopOnly": false,
+  "rustCore": {
+    "crate": "sonata_core",
+    "version": "0.2.0",
+    "abiTargets": ["arm64-v8a", "armeabi-v7a", "x86_64"]
+  },
+  "otaFeedUrl": "https://raw.githubusercontent.com/macamp-audio/macamp-releases/main/versions.json",
+  "bundleUrl": "https://raw.githubusercontent.com/macamp-audio/macamp-releases/main/ota-bundle.json"
+}
