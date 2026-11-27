@@ -54,4 +54,23 @@ class LyricsParserTest {
     assertEquals("Line one", lines[0].text)
     assertEquals("Line two", lines[1].text)
   }
+
+  @Test
+  fun parseLrc_extractsMetadataAndAppliesOffsetTag() {
+    val raw =
+      """
+      [ti:Midnight Echo]
+      [ar:Sonata Ensemble]
+      [offset:500]
+      [00:10.00]Synced line
+      """.trimIndent()
+    val (title, artist) = LrcParser.extractMetadata(raw)
+    assertEquals("Midnight Echo", title)
+    assertEquals("Sonata Ensemble", artist)
+
+    val parsed = LrcParser.parseLrc(raw)
+    assertEquals(1, parsed.size)
+    assertEquals(9_500L, parsed[0].timestampMs)
+    assertEquals("Synced line", parsed[0].text)
+  }
 }

@@ -1,9 +1,11 @@
 package com.example
 
 import com.example.model.LibrarySorter
+import com.example.model.SearchFilterScope
 import com.example.model.SortOrder
 import com.example.model.TrackItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibrarySorterTest {
@@ -78,5 +80,33 @@ class LibrarySorterTest {
     val recentDesc =
       LibrarySorter.sortAndFilter(sampleTracks, "", SortOrder.RECENT, ascending = false)
     assertEquals(listOf("4", "3", "1", "2"), recentDesc.map { it.id })
+  }
+
+  @Test
+  fun scopedSearch_filtersTracksAlbumsAndArtistsIndependently() {
+    val trackOnly =
+      LibrarySorter.sortAndFilter(sampleTracks, "alpha", SearchFilterScope.TRACKS, SortOrder.TITLE, true)
+    assertEquals(listOf("2"), trackOnly.map { it.id })
+
+    val albumOnly =
+      LibrarySorter.sortAndFilter(sampleTracks, "gamma", SearchFilterScope.ALBUMS, SortOrder.TITLE, true)
+    assertEquals(listOf("1"), albumOnly.map { it.id })
+
+    val artistOnly =
+      LibrarySorter.sortAndFilter(sampleTracks, "gamma", SearchFilterScope.ARTISTS, SortOrder.TITLE, true)
+    assertEquals(listOf("4"), artistOnly.map { it.id })
+
+    val groupedAll = LibrarySorter.searchGrouped(sampleTracks, "beta", SearchFilterScope.ALL)
+    assertEquals(listOf("2", "1"), groupedAll.tracks.map { it.id })
+    assertEquals(listOf("beta album"), groupedAll.albums.map { it.key })
+    assertEquals(listOf("Beta Artist"), groupedAll.artists.map { it.key })
+
+    val groupedAlbumsOnly = LibrarySorter.searchGrouped(sampleTracks, "beta", SearchFilterScope.ALBUMS)
+    assertTrue(groupedAlbumsOnly.tracks.isEmpty())
+    assertEquals(listOf("beta album"), groupedAlbumsOnly.albums.map { it.key })
+    assertTrue(groupedAlbumsOnly.artists.isEmpty())
+
+    assertEquals(listOf("Gamma Album"), LibrarySorter.filterAlbums(sampleTracks, "Gamma Album").map { it.key })
+    assertEquals(listOf("Gamma Artist"), LibrarySorter.filterArtists(sampleTracks, "gamma").map { it.key })
   }
 }

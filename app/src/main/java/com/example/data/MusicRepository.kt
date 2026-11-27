@@ -6,6 +6,7 @@ import android.content.Intent
 import android.database.Cursor
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -15,11 +16,14 @@ import com.example.model.EqPresetModel
 import com.example.model.PlayerSettings
 import com.example.model.PlaylistItem
 import com.example.model.SkinThemeModel
+import com.example.model.SmartPlaylistItem
+import com.example.model.SmartPlaylistRuleType
 import com.example.model.TrackItem
 import com.example.model.VideoItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -51,6 +55,64 @@ class MusicRepository(
           name = pl.name,
           trackIds = refs.filter { it.playlistId == pl.id }.map { it.trackId },
         )
+      }
+    }
+
+  val smartPlaylistsFlow: Flow<List<SmartPlaylistItem>> =
+    combine(libraryDao.observeSmartPlaylists(), trackDao.observeAllTracks()) { rules, _ ->
+      withContext(Dispatchers.IO) {
+        rules.map { entity ->
+          val ruleType =
+            runCatching { SmartPlaylistRuleType.valueOf(entity.ruleType) }
+              .getOrDefault(SmartPlaylistRuleType.PLAY_FREQUENCY)
+          val matchedEntities =
+            when (ruleType) {
+              SmartPlaylistRuleType.MOST_PLAYED ->
+                trackDao.queryMostPlayedTracks(entity.maxTracks.coerceAtLeast(1))
+              SmartPlaylistRuleType.RECENTLY_ADDED ->
+                trackDao.queryRecentlyAddedTracks(entity.maxTracks.coerceAtLeast(1))
+              SmartPlaylistRuleType.GENRE -> {
+                val targetGenre = entity.filterValue?.trim().orEmpty()
+                if (targetGenre.isEmpty()) emptyList()
+                else trackDao.queryTracksByGenre(targetGenre, entity.maxTracks.coerceAtLeast(1))
+              }
+              SmartPlaylistRuleType.PLAY_FREQUENCY ->
+                trackDao.queryTracksByPlayFrequency(
+                  entity.minPlayCount.coerceAtLeast(0),
+                  entity.maxTracks.coerceAtLeast(1),
+                )
+              SmartPlaylistRuleType.ARTIST_POPULARITY ->
+                trackDao.queryTracksByArtistPopularity(entity.maxTracks.coerceAtLeast(1))
+            }
+          val tracks = matchedEntities.map { it.toModel() }
+          SmartPlaylistItem(
+            id = entity.id,
+            titleKo = entity.titleKo,
+            titleEn = entity.titleEn,
+            ruleType = ruleType,
+            filterValue = entity.filterValue,
+            minPlayCount = entity.minPlayCount,
+            maxTracks = entity.maxTracks,
+            isSystemPreset = entity.isSystemPreset,
+            tracks = tracks,
+            subtitleKo =
+              SmartPlaylistEngine.formatMetadataSubtitle(
+                ruleType = ruleType,
+                filterValue = entity.filterValue,
+                minPlayCount = entity.minPlayCount,
+                tracks = tracks,
+                isEn = false,
+              ),
+            subtitleEn =
+              SmartPlaylistEngine.formatMetadataSubtitle(
+                ruleType = ruleType,
+                filterValue = entity.filterValue,
+                minPlayCount = entity.minPlayCount,
+                tracks = tracks,
+                isEn = true,
+              ),
+          )
+        }
       }
     }
 
@@ -106,6 +168,7 @@ class MusicRepository(
           artist = "Sonata Core Lab",
           album = "macOS Glass Sessions",
           folderName = "Studio Vault",
+          genre = "Synthwave",
           uriString = "android.resource://$pkg/${R.raw.sample_midnight_pulse}",
           durationMs = 15_000L,
           playCount = 479,
@@ -120,6 +183,7 @@ class MusicRepository(
           artist = "Cupertino Waves",
           album = "Acrylic Harmonics",
           folderName = "Studio Vault",
+          genre = "Electronic",
           uriString = "android.resource://$pkg/${R.raw.sample_crimson_echo}",
           durationMs = 15_000L,
           playCount = 467,
@@ -134,6 +198,7 @@ class MusicRepository(
           artist = "Sequoia Ensemble",
           album = "Obsidian Tape",
           folderName = "Ambient Vault",
+          genre = "Ambient",
           uriString = "android.resource://$pkg/${R.raw.sample_aurora_drift}",
           durationMs = 15_000L,
           playCount = 430,
@@ -148,6 +213,7 @@ class MusicRepository(
           artist = "MacAmp Acoustic",
           album = "macOS Glass Sessions",
           folderName = "Studio Vault",
+          genre = "Acoustic",
           uriString = "android.resource://$pkg/${R.raw.sample_sequoia_breeze}",
           durationMs = 15_000L,
           playCount = 359,
@@ -162,6 +228,7 @@ class MusicRepository(
           artist = "Silicon Synth",
           album = "Midnight Dock",
           folderName = "Synth Vault",
+          genre = "Synthwave",
           uriString = "android.resource://$pkg/${R.raw.sample_cupertino_night}",
           durationMs = 15_000L,
           playCount = 312,
@@ -176,6 +243,7 @@ class MusicRepository(
           artist = "Sonata Core Lab",
           album = "Obsidian Tape",
           folderName = "Ambient Vault",
+          genre = "Lounge",
           uriString = "android.resource://$pkg/${R.raw.sample_velvet_vinyl}",
           durationMs = 15_000L,
           playCount = 248,
@@ -190,6 +258,7 @@ class MusicRepository(
           artist = "Cupertino Waves",
           album = "Midnight Dock",
           folderName = "Synth Vault",
+          genre = "Electronic",
           uriString = "android.resource://$pkg/${R.raw.sample_neon_dock}",
           durationMs = 15_000L,
           playCount = 195,
@@ -204,6 +273,7 @@ class MusicRepository(
           artist = "Sequoia Ensemble",
           album = "Acrylic Harmonics",
           folderName = "Ambient Vault",
+          genre = "Ambient",
           uriString = "android.resource://$pkg/${R.raw.sample_glass_horizon}",
           durationMs = 15_000L,
           playCount = 142,
@@ -215,13 +285,223 @@ class MusicRepository(
       )
     val hadTracksBefore = trackDao.countTracks() > 0
     trackDao.insertTracksIgnore(demos)
+    demos.forEach { trackDao.updateGenreIfUnknown(it.id, it.genre) }
     if (!hadTracksBefore) {
       val plId = libraryDao.insertPlaylist(PlaylistEntity(name = "macOS Chill Mix"))
       demos.forEachIndexed { idx, track ->
         libraryDao.insertPlaylistTrack(PlaylistTrackCrossRef(plId, track.id, idx))
       }
     }
+    ensureDefaultSmartPlaylists()
   }
+
+  private suspend fun ensureDefaultSmartPlaylists() {
+    if (libraryDao.countSmartPlaylists() > 0) return
+    val now = System.currentTimeMillis()
+    val defaults =
+      listOf(
+        SmartPlaylistEntity(
+          id = "smart_most_played",
+          titleKo = "최다 재생",
+          titleEn = "Most Played",
+          ruleType = SmartPlaylistRuleType.MOST_PLAYED.name,
+          filterValue = null,
+          minPlayCount = 1,
+          maxTracks = 25,
+          isSystemPreset = true,
+          createdAt = now + 2000L,
+        ),
+        SmartPlaylistEntity(
+          id = "smart_recently_added",
+          titleKo = "최근 추가된 곡",
+          titleEn = "Recently Added",
+          ruleType = SmartPlaylistRuleType.RECENTLY_ADDED.name,
+          filterValue = null,
+          minPlayCount = 0,
+          maxTracks = 25,
+          isSystemPreset = true,
+          createdAt = now + 1000L,
+        ),
+        SmartPlaylistEntity(
+          id = "smart_heavy_rotation",
+          titleKo = "헤비 로테이션",
+          titleEn = "Heavy Rotation",
+          ruleType = SmartPlaylistRuleType.PLAY_FREQUENCY.name,
+          filterValue = null,
+          minPlayCount = 200,
+          maxTracks = 15,
+          isSystemPreset = true,
+          createdAt = now,
+        ),
+        SmartPlaylistEntity(
+          id = "smart_top_artists",
+          titleKo = "인기 아티스트 셀렉션",
+          titleEn = "Top Artists Mix",
+          ruleType = SmartPlaylistRuleType.ARTIST_POPULARITY.name,
+          filterValue = null,
+          minPlayCount = 0,
+          maxTracks = 15,
+          isSystemPreset = true,
+          createdAt = now - 1000L,
+        ),
+        SmartPlaylistEntity(
+          id = "smart_genre_synthwave",
+          titleKo = "Synthwave 믹스",
+          titleEn = "Synthwave Mix",
+          ruleType = SmartPlaylistRuleType.GENRE.name,
+          filterValue = "Synthwave",
+          minPlayCount = 0,
+          maxTracks = 20,
+          isSystemPreset = true,
+          createdAt = now - 2000L,
+        ),
+        SmartPlaylistEntity(
+          id = "smart_genre_ambient",
+          titleKo = "Ambient 포커스",
+          titleEn = "Ambient Focus",
+          ruleType = SmartPlaylistRuleType.GENRE.name,
+          filterValue = "Ambient",
+          minPlayCount = 0,
+          maxTracks = 20,
+          isSystemPreset = true,
+          createdAt = now - 3000L,
+        ),
+      )
+    libraryDao.insertSmartPlaylistsIgnore(defaults)
+  }
+
+  suspend fun createSmartPlaylist(
+    title: String,
+    ruleType: SmartPlaylistRuleType,
+    filterValue: String? = null,
+    minPlayCount: Int = 0,
+    maxTracks: Int = 25,
+  ) = withContext(Dispatchers.IO) {
+    val cleanTitle = title.trim()
+    val cleanFilter = filterValue?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedTitle =
+      cleanTitle.ifEmpty {
+        when (ruleType) {
+          SmartPlaylistRuleType.MOST_PLAYED -> "Most Played"
+          SmartPlaylistRuleType.RECENTLY_ADDED -> "Recently Added"
+          SmartPlaylistRuleType.GENRE -> "${cleanFilter ?: "Genre"} Smart Mix"
+          SmartPlaylistRuleType.ARTIST_POPULARITY -> "Top Artists Mix"
+          SmartPlaylistRuleType.PLAY_FREQUENCY ->
+            if (minPlayCount > 0) "Played ${minPlayCount}+ Times" else "Most Played Mix"
+        }
+      }
+    val id = "smart_custom_${System.currentTimeMillis()}"
+    libraryDao.upsertSmartPlaylist(
+      SmartPlaylistEntity(
+        id = id,
+        titleKo = resolvedTitle,
+        titleEn = resolvedTitle,
+        ruleType = ruleType.name,
+        filterValue = cleanFilter,
+        minPlayCount = minPlayCount.coerceAtLeast(0),
+        maxTracks = maxTracks.coerceIn(1, 100),
+        isSystemPreset = false,
+      ),
+    )
+  }
+
+  suspend fun autoGenerateSmartPlaylistsFromLibrary(): Int =
+    withContext(Dispatchers.IO) {
+      val existing = libraryDao.observeSmartPlaylists().first()
+      val tracks = trackDao.getAllTracksSnapshot().map { it.toModel() }
+      val candidates = mutableListOf<SmartPlaylistEntity>()
+      val now = System.currentTimeMillis()
+
+      if (existing.none { it.id == "smart_most_played" || it.ruleType == SmartPlaylistRuleType.MOST_PLAYED.name }) {
+        candidates +=
+          SmartPlaylistEntity(
+            id = "smart_most_played",
+            titleKo = "최다 재생",
+            titleEn = "Most Played",
+            ruleType = SmartPlaylistRuleType.MOST_PLAYED.name,
+            filterValue = null,
+            minPlayCount = 1,
+            maxTracks = 25,
+            isSystemPreset = true,
+            createdAt = now + 2000L,
+          )
+      }
+      if (existing.none { it.id == "smart_recently_added" || it.ruleType == SmartPlaylistRuleType.RECENTLY_ADDED.name }) {
+        candidates +=
+          SmartPlaylistEntity(
+            id = "smart_recently_added",
+            titleKo = "최근 추가된 곡",
+            titleEn = "Recently Added",
+            ruleType = SmartPlaylistRuleType.RECENTLY_ADDED.name,
+            filterValue = null,
+            minPlayCount = 0,
+            maxTracks = 25,
+            isSystemPreset = true,
+            createdAt = now + 1000L,
+          )
+      }
+      if (existing.none { it.ruleType == SmartPlaylistRuleType.PLAY_FREQUENCY.name }) {
+        candidates +=
+          SmartPlaylistEntity(
+            id = "smart_heavy_rotation",
+            titleKo = "헤비 로테이션",
+            titleEn = "Heavy Rotation",
+            ruleType = SmartPlaylistRuleType.PLAY_FREQUENCY.name,
+            filterValue = null,
+            minPlayCount = 1,
+            maxTracks = 20,
+            isSystemPreset = true,
+            createdAt = now,
+          )
+      }
+      if (existing.none { it.ruleType == SmartPlaylistRuleType.ARTIST_POPULARITY.name }) {
+        candidates +=
+          SmartPlaylistEntity(
+            id = "smart_top_artists",
+            titleKo = "인기 아티스트 셀렉션",
+            titleEn = "Top Artists Mix",
+            ruleType = SmartPlaylistRuleType.ARTIST_POPULARITY.name,
+            filterValue = null,
+            minPlayCount = 0,
+            maxTracks = 20,
+            isSystemPreset = true,
+            createdAt = now - 1000L,
+          )
+      }
+
+      val topGenres = SmartPlaylistEngine.discoverTopGenres(tracks, limit = 4)
+      topGenres.forEach { genre ->
+        val alreadyExists =
+          existing.any {
+            it.ruleType == SmartPlaylistRuleType.GENRE.name &&
+              it.filterValue.equals(genre, ignoreCase = true)
+          }
+        if (!alreadyExists) {
+          val slug = genre.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+          candidates +=
+            SmartPlaylistEntity(
+              id = "smart_genre_${slug.ifEmpty { genre.hashCode().toString() }}",
+              titleKo = "$genre 스마트 믹스",
+              titleEn = "$genre Smart Mix",
+              ruleType = SmartPlaylistRuleType.GENRE.name,
+              filterValue = genre,
+              minPlayCount = 0,
+              maxTracks = 25,
+              isSystemPreset = false,
+            )
+        }
+      }
+
+      if (candidates.isNotEmpty()) {
+        libraryDao.insertSmartPlaylistsIgnore(candidates)
+      }
+      candidates.size
+    }
+
+  suspend fun deleteSmartPlaylist(id: String) =
+    withContext(Dispatchers.IO) {
+      libraryDao.deleteSmartPlaylist(id)
+    }
 
   suspend fun toggleFavorite(trackId: String) = trackDao.toggleFavorite(trackId)
 
@@ -326,16 +606,19 @@ class MusicRepository(
     withContext(Dispatchers.IO) {
       val imported = mutableListOf<TrackEntity>()
       val projection =
-        arrayOf(
-          MediaStore.Audio.Media._ID,
-          MediaStore.Audio.Media.TITLE,
-          MediaStore.Audio.Media.ARTIST,
-          MediaStore.Audio.Media.ALBUM,
-          MediaStore.Audio.Media.DURATION,
-          MediaStore.Audio.Media.ALBUM_ID,
-          MediaStore.Audio.Media.RELATIVE_PATH,
-          MediaStore.Audio.Media.DATE_ADDED,
-        )
+        buildList {
+          add(MediaStore.Audio.Media._ID)
+          add(MediaStore.Audio.Media.TITLE)
+          add(MediaStore.Audio.Media.ARTIST)
+          add(MediaStore.Audio.Media.ALBUM)
+          add(MediaStore.Audio.Media.DURATION)
+          add(MediaStore.Audio.Media.ALBUM_ID)
+          add(MediaStore.Audio.Media.RELATIVE_PATH)
+          add(MediaStore.Audio.Media.DATE_ADDED)
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            add(MediaStore.Audio.Media.GENRE)
+          }
+        }.toTypedArray()
       val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
       context.contentResolver.query(
         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -352,6 +635,12 @@ class MusicRepository(
         val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
         val pathCol = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
         val dateAddedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+        val genreCol =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            cursor.getColumnIndex(MediaStore.Audio.Media.GENRE)
+          } else {
+            -1
+          }
         val nowMs = System.currentTimeMillis()
 
         while (cursor.moveToNext()) {
@@ -365,6 +654,13 @@ class MusicRepository(
           val folder = relPath.trimEnd('/').substringAfterLast('/').ifBlank { "Music" }
           val dateAddedSec = if (dateAddedCol >= 0) cursor.getLong(dateAddedCol) else 0L
           val dateAddedMs = if (dateAddedSec > 0L) dateAddedSec * 1000L else nowMs
+          val genre =
+            if (genreCol >= 0) {
+              cursor.getString(genreCol)?.trim()?.takeIf { it.isNotBlank() && it != "<unknown>" }
+                ?: "Unknown"
+            } else {
+              "Unknown"
+            }
           val idx = imported.size % 3
           val fallback =
             when (idx) {
@@ -379,6 +675,7 @@ class MusicRepository(
               artist = cursor.getString(artistCol)?.takeIf { it != "<unknown>" } ?: "Unknown Artist",
               album = cursor.getString(albumCol) ?: "Unknown Album",
               folderName = folder,
+              genre = genre,
               uriString = contentUri.toString(),
               durationMs = cursor.getLong(durCol).coerceAtLeast(1000L),
               dateAdded = dateAddedMs,
@@ -477,6 +774,10 @@ class MusicRepository(
       val album =
         retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
           ?.takeIf { it.isNotBlank() } ?: folderName
+      val genre =
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
+          ?.trim()
+          ?.takeIf { it.isNotBlank() } ?: "Unknown"
       val duration =
         retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
           ?: 180_000L
@@ -493,6 +794,7 @@ class MusicRepository(
         artist = artist,
         album = album,
         folderName = folderName,
+        genre = genre,
         uriString = uri.toString(),
         durationMs = duration,
         dateAdded = System.currentTimeMillis(),
@@ -528,6 +830,7 @@ class MusicRepository(
       artist = artist,
       album = album,
       folderName = folderName,
+      genre = genre,
       uriString = uriString,
       durationMs = durationMs,
       playCount = playCount,

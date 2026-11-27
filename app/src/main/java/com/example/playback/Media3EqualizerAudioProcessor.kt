@@ -90,8 +90,7 @@ class Media3EqualizerAudioProcessor(
     val totalFrames = totalSamples / channels
 
     // Precompute headroom attenuation when cumulative peak boost is high
-    val maxBoostDb = bands.maxOrNull()?.coerceAtLeast(0f) ?: 0f
-    val headroomGain = if (maxBoostDb > 3f) 1f / (1f + (maxBoostDb - 3f) * 0.045f) else 1f
+    val headroomGain = EqHeadroomMath.computeHeadroomGain(bands)
 
     for (frame in 0 until totalFrames) {
       for (ch in 0 until channels) {

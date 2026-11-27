@@ -2,6 +2,10 @@ package com.example
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import com.example.playback.AudioFxLiveBridge
+import com.example.playback.AudioFxTelemetry
+import com.example.playback.EqHeadroomMath
+import com.example.playback.LiveAudioFxParams
 import com.example.playback.Media3EqualizerAudioProcessor
 import com.example.rust.RustAudioBridge
 import java.nio.ByteBuffer
@@ -30,6 +34,14 @@ class Media3EqualizerTest {
 
     val vocal = presets.first { it.id == "vocal" }
     assertTrue(vocal.bands10[5] > vocal.bands10[0])
+  }
+
+  @Test
+  fun graphicEqCatalog_exposesStandard5BandAnd10BandFrequencies() {
+    assertEquals(listOf("60Hz", "250Hz", "1kHz", "4kHz", "16kHz"), com.example.model.BuiltinCatalog.bands5Labels)
+    assertEquals(10, com.example.model.BuiltinCatalog.bands10Labels.size)
+    assertEquals(5, com.example.model.BuiltinCatalog.bands5Hz.size)
+    assertEquals(10, com.example.model.BuiltinCatalog.bands10Hz.size)
   }
 
   @Test
@@ -72,5 +84,34 @@ class Media3EqualizerTest {
     assertFalse(input.hasRemaining())
 
     processor.reset()
+  }
+
+  @Test
+  fun headroomMathAndLiveBridge_trackAppliedGainAttenuation() {
+    assertEquals(0f, EqHeadroomMath.computeHeadroomAttenuationDb(List(10) { 0f }), 0.001f)
+    val heavyBoost = listOf(12f, 10f, 6f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+    val trimDb = EqHeadroomMath.computeHeadroomAttenuationDb(heavyBoost)
+    assertTrue(trimDb < -1.0f)
+
+    val params =
+      LiveAudioFxParams(
+        eqEnabled = true,
+        activeEqPresetId = "custom",
+        is10BandMode = true,
+        bands10 = heavyBoost,
+        bassBoost = 400,
+        virtualizer = 300,
+        reverbIndex = 1,
+      )
+    AudioFxLiveBridge.publish(params)
+    assertEquals(params, AudioFxLiveBridge.liveParams.value)
+
+    AudioFxTelemetry.updateAppliedEq(enabled = true, bands10 = heavyBoost)
+    assertEquals(12f, AudioFxTelemetry.status.value.appliedBands10[0], 0.001f)
+    assertTrue(AudioFxTelemetry.status.value.headroomAttenuationDb < -1.0f)
+
+    AudioFxTelemetry.updateAppliedEq(enabled = false, bands10 = heavyBoost)
+    assertEquals(0f, AudioFxTelemetry.status.value.appliedBands10[0], 0.001f)
+    assertEquals(0f, AudioFxTelemetry.status.value.headroomAttenuationDb, 0.001f)
   }
 }

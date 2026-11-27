@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,12 +21,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Checkroom
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Feedback
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.SendToMobile
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
@@ -63,7 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.example.model.LanguageMode
 import com.example.playback.CrossfadeMath
 import com.example.ui.components.SubScreenTopBar
-import com.example.ui.theme.EqCrimson
+import com.example.ui.theme.LocalMacAmpSkin
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.MacAmpUiState
@@ -80,13 +82,16 @@ fun SettingsScreen(
   onOpenSleepTimer: () -> Unit,
   onOpenEqualizer: () -> Unit,
   onToggleConcurrent: (Boolean) -> Unit,
+  onOpenCrossfadeSettings: () -> Unit,
   onToggleCrossfade: (Boolean) -> Unit,
-  onCrossfadeDurationChange: (Int) -> Unit,
+  onCrossfadeDurationMsChange: (Int) -> Unit,
   onToggleGapless: (Boolean) -> Unit,
+  onToggleShakeToSkip: (Boolean) -> Unit,
   onToggleDockGlow: (Boolean) -> Unit,
   onOpenVideoPlayer: () -> Unit,
   onScanVideo: () -> Unit,
   onOpenSkinTheme: () -> Unit,
+  onCycleBlurIntensity: () -> Unit,
   onShareLibrary: () -> Unit,
   onOpenBackupRestore: () -> Unit,
   onTogglePauseDisconnect: (Boolean) -> Unit,
@@ -97,6 +102,7 @@ fun SettingsScreen(
   onSendFeedback: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val accent = LocalMacAmpSkin.current.accent
   val isEn = state.settings.language == LanguageMode.EN
   val s = state.settings
   val hasUpdate = state.otaStatus?.hasUpdate == true
@@ -189,9 +195,24 @@ fun SettingsScreen(
         )
       }
       item {
+        val eqPreset = state.eqPresets.firstOrNull { it.id == s.activeEqPresetId }
+        val eqPresetName =
+          when {
+            eqPreset != null -> if (isEn) eqPreset.nameEn else eqPreset.nameKo
+            s.activeEqPresetId == "custom" -> if (isEn) "Custom" else "맞춤"
+            else -> s.activeEqPresetId.replaceFirstChar { it.uppercase() }
+          }
+        val bandsText = if (s.is10BandMode) (if (isEn) "10-Band" else "10밴드") else (if (isEn) "5-Band" else "5밴드")
+        val eqSummary =
+          if (s.eqEnabled) {
+            if (isEn) "Active · $eqPresetName ($bandsText)" else "작동 중 · $eqPresetName ($bandsText)"
+          } else {
+            if (isEn) "Bypassed" else "비활성 (바이패스)"
+          }
         SettingsActionRow(
           icon = Icons.Rounded.Tune,
           title = if (isEn) "Equalizer" else "이퀄라이저",
+          subtitle = eqSummary,
           onClick = onOpenEqualizer,
           modifier = Modifier.testTag("settings_equalizer"),
         )
@@ -210,11 +231,20 @@ fun SettingsScreen(
           icon = Icons.Rounded.GraphicEq,
           title = if (isEn) "Crossfade" else "크로스페이드",
           subtitle =
-            if (isEn) "Overlap tracks with an equal-power ${s.crossfadeDurationSec}s transition"
-            else "현재 곡이 서서히 사라지며 다음 곡과 ${s.crossfadeDurationSec}초간 자연스럽게 겹쳐집니다",
+            if (isEn) "Overlap tracks with an equal-power ${s.crossfadeDurationMs}ms transition"
+            else "현재 곡이 서서히 사라지며 다음 곡과 ${s.crossfadeDurationMs}ms 동안 자연스럽게 겹쳐집니다",
           checked = s.crossfadeEnabled,
           onCheckedChange = onToggleCrossfade,
           switchModifier = Modifier.testTag("settings_crossfade_switch"),
+        )
+        SettingsActionRow(
+          icon = Icons.Rounded.Tune,
+          title = if (isEn) "Crossfade Duration Menu (ms)" else "크로스페이드 밀리초(ms) 상세 설정",
+          subtitle =
+            if (isEn) "Configure exact timing in ms · Current: ${s.crossfadeDurationMs} ms"
+            else "밀리초 단위 전환 길이 직접 입력 및 곡선 미리보기 · 현재 ${s.crossfadeDurationMs} ms",
+          onClick = onOpenCrossfadeSettings,
+          modifier = Modifier.testTag("settings_open_crossfade_menu"),
         )
         AnimatedVisibility(visible = s.crossfadeEnabled) {
           Column(
@@ -237,46 +267,147 @@ fun SettingsScreen(
                 color = TextPrimary,
               )
               Text(
-                text = "${s.crossfadeDurationSec}s",
+                text = "${s.crossfadeDurationMs} ms",
                 style = MaterialTheme.typography.labelLarge,
-                color = EqCrimson,
+                color = accent,
                 fontWeight = FontWeight.Bold,
               )
             }
             Slider(
-              value = s.crossfadeDurationSec.toFloat(),
+              value = s.crossfadeDurationMs.toFloat(),
               onValueChange = { raw ->
-                val sec =
-                  raw.roundToInt().coerceIn(
-                    CrossfadeMath.MIN_DURATION_SEC,
-                    CrossfadeMath.MAX_DURATION_SEC,
-                  )
-                if (sec != s.crossfadeDurationSec) {
-                  onCrossfadeDurationChange(sec)
+                val ms = CrossfadeMath.clampDurationMs(raw.roundToInt())
+                if (ms != s.crossfadeDurationMs) {
+                  onCrossfadeDurationMsChange(ms)
                 }
               },
-              valueRange = CrossfadeMath.MIN_DURATION_SEC.toFloat()..CrossfadeMath.MAX_DURATION_SEC.toFloat(),
-              steps = CrossfadeMath.MAX_DURATION_SEC - CrossfadeMath.MIN_DURATION_SEC - 1,
+              valueRange = CrossfadeMath.MIN_DURATION_MS.toFloat()..CrossfadeMath.MAX_DURATION_MS.toFloat(),
               colors =
                 SliderDefaults.colors(
                   thumbColor = Color.White,
-                  activeTrackColor = EqCrimson,
+                  activeTrackColor = accent,
                   inactiveTrackColor = Color.White.copy(alpha = 0.18f),
                 ),
               modifier = Modifier.fillMaxWidth().testTag("settings_crossfade_duration_slider"),
             )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              listOf(500, 1500, 4000, 8000, 12000).forEach { presetMs ->
+                val selected = s.crossfadeDurationMs == presetMs
+                Box(
+                  modifier =
+                    Modifier
+                      .weight(1f)
+                      .heightIn(min = 48.dp)
+                      .clip(CircleShape)
+                      .background(if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f))
+                      .border(
+                        width = 0.8.dp,
+                        color = if (selected) accent else Color.White.copy(alpha = 0.12f),
+                        shape = CircleShape,
+                      )
+                      .clickable { onCrossfadeDurationMsChange(presetMs) }
+                      .testTag("crossfade_preset_${presetMs}ms"),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Text(
+                    text = "${presetMs}ms",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) Color.White else TextSecondary,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+      item {
+        val gaplessSubtitle =
+          when {
+            s.gaplessEnabled && s.crossfadeEnabled ->
+              if (isEn) "Active · ExoPlayer clipping + ${s.crossfadeDurationMs}ms crossfade"
+              else "활성 · ExoPlayer 클리핑 및 ${s.crossfadeDurationMs}ms 크로스페이드"
+            s.gaplessEnabled ->
+              if (isEn) "Active · ExoPlayer silence clipping & 300ms seamless bridge"
+              else "활성 · ExoPlayer 무음 클리핑 및 300ms 심리스 전환"
+            else ->
+              if (isEn) "Off · Standard unclipped track boundaries"
+              else "끔 · 클리핑 없이 기본 트랙 간격으로 재생"
+          }
+        SettingsToggleRow(
+          icon = Icons.Rounded.AllInclusive,
+          title = if (isEn) "Gapless Playback" else "갭리스 재생",
+          subtitle = gaplessSubtitle,
+          checked = s.gaplessEnabled,
+          onCheckedChange = onToggleGapless,
+          switchModifier = Modifier.testTag("settings_gapless_switch"),
+        )
+        AnimatedVisibility(visible = s.gaplessEnabled) {
+          Row(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .padding(start = 58.dp, end = 18.dp, bottom = 10.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.White.copy(alpha = 0.05f))
+                .border(0.8.dp, accent.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("settings_gapless_status_card"),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(
+                text =
+                  if (isEn) "ExoPlayer Clipping + Crossfade Bridge"
+                  else "ExoPlayer 클리핑 + 크로스페이드 브리지",
+                style = MaterialTheme.typography.labelLarge,
+                color = TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+              )
+              Text(
+                text =
+                  if (s.crossfadeEnabled) {
+                    if (isEn) "Encoder padding clipped · ${s.crossfadeDurationMs}ms equal-power crossfade"
+                    else "인코더 무음 구간 클리핑 · ${s.crossfadeDurationMs}ms 등전력 크로스페이드"
+                  } else {
+                    if (isEn) "Encoder padding clipped · skipSilence + 300ms overlap"
+                    else "무음 구간 자동 클리핑 · skipSilence + 300ms 오버랩"
+                  },
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+              )
+            }
+            Box(
+              modifier =
+                Modifier
+                  .clip(CircleShape)
+                  .background(accent.copy(alpha = 0.22f))
+                  .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+              Text(
+                text = if (isEn) "ACTIVE" else "작동 중",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+              )
+            }
           }
         }
       }
       item {
         SettingsToggleRow(
-          icon = Icons.Rounded.AllInclusive,
-          title = if (isEn) "Gapless Playback" else "갭리스 재생",
+          icon = Icons.Rounded.Vibration,
+          title = if (isEn) "Shake to Skip" else "흔들어서 다음 곡",
           subtitle =
-            if (isEn) "Play consecutive tracks without silence"
-            else "연속된 곡이 끊김 없이 재생됩니다. 일부 기기에서 재생 문제가 발생할 수 있음",
-          checked = s.gaplessEnabled,
-          onCheckedChange = onToggleGapless,
+            if (isEn) "Shake device while app is open to skip to next track"
+            else "앱이 화면에 열려 있을 때 기기를 흔들면 다음 곡으로 건너뜁니다",
+          checked = s.shakeToSkipEnabled,
+          onCheckedChange = onToggleShakeToSkip,
+          switchModifier = Modifier.testTag("settings_shake_to_skip_switch"),
         )
       }
       item {
@@ -313,12 +444,24 @@ fun SettingsScreen(
       // 일반
       item { SectionLabel(if (isEn) "General" else "일반") }
       item {
+        val blurLabel = if (isEn) s.glassBlurIntensity.labelEn else s.glassBlurIntensity.labelKo
+        val skinLabel = if (isEn) state.activeSkin.nameEn else state.activeSkin.nameKo
         SettingsActionRow(
           icon = Icons.Rounded.Checkroom,
-          title = if (isEn) "Skin Theme" else "스킨 테마",
-          subtitle = if (isEn) state.activeSkin.nameEn else state.activeSkin.nameKo,
+          title = if (isEn) "Skin Theme & Palettes" else "스킨 테마 · 팔레트",
+          subtitle = "$skinLabel · $blurLabel",
           onClick = onOpenSkinTheme,
           modifier = Modifier.testTag("settings_skin_theme"),
+        )
+      }
+      item {
+        val blurLabel = if (isEn) s.glassBlurIntensity.labelEn else s.glassBlurIntensity.labelKo
+        SettingsActionRow(
+          icon = Icons.Rounded.BlurOn,
+          title = if (isEn) "Glass Blur Intensity" else "글래스 블러 강도",
+          subtitle = "$blurLabel (${s.glassBlurIntensity.blurRadiusDp.toInt()}dp) — ${if (isEn) "Tap to cycle" else "탭하여 강도 전환"}",
+          onClick = onCycleBlurIntensity,
+          modifier = Modifier.testTag("settings_blur_intensity_toggle"),
         )
       }
       item {
@@ -366,7 +509,7 @@ fun SettingsScreen(
               .testTag("settings_language"),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Icon(Icons.Rounded.Language, contentDescription = null, tint = EqCrimson, modifier = Modifier.size(24.dp))
+          Icon(Icons.Rounded.Language, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
           Spacer(Modifier.width(16.dp))
           Text(
             text = if (isEn) "Language" else "언어",
@@ -377,10 +520,10 @@ fun SettingsScreen(
           Text(
             text = s.language.displayName,
             style = MaterialTheme.typography.bodyMedium,
-            color = EqCrimson,
+            color = accent,
             fontWeight = FontWeight.SemiBold,
           )
-          Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = EqCrimson)
+          Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = accent)
         }
       }
 
@@ -432,6 +575,7 @@ private fun SettingsActionRow(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val accent = LocalMacAmpSkin.current.accent
   Row(
     modifier =
       modifier
@@ -440,7 +584,7 @@ private fun SettingsActionRow(
         .padding(horizontal = 18.dp, vertical = 14.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Icon(icon, contentDescription = null, tint = EqCrimson, modifier = Modifier.size(24.dp))
+    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
     Spacer(Modifier.width(16.dp))
     Column(modifier = Modifier.weight(1f)) {
       Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
@@ -451,7 +595,7 @@ private fun SettingsActionRow(
     }
     if (badgeCount > 0) {
       Box(
-        modifier = Modifier.size(22.dp).clip(CircleShape).background(EqCrimson),
+        modifier = Modifier.size(22.dp).clip(CircleShape).background(accent),
         contentAlignment = Alignment.Center,
       ) {
         Text(badgeCount.toString(), style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
@@ -469,6 +613,7 @@ private fun SettingsToggleRow(
   onCheckedChange: (Boolean) -> Unit,
   switchModifier: Modifier = Modifier,
 ) {
+  val accent = LocalMacAmpSkin.current.accent
   Row(
     modifier =
       Modifier
@@ -477,7 +622,7 @@ private fun SettingsToggleRow(
         .padding(horizontal = 18.dp, vertical = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Icon(icon, contentDescription = null, tint = EqCrimson, modifier = Modifier.size(24.dp))
+    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
     Spacer(Modifier.width(16.dp))
     Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
       Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
@@ -490,7 +635,7 @@ private fun SettingsToggleRow(
       colors =
         SwitchDefaults.colors(
           checkedThumbColor = Color.White,
-          checkedTrackColor = EqCrimson,
+          checkedTrackColor = accent,
           uncheckedThumbColor = Color(0xFFB0B7C3),
           uncheckedTrackColor = Color(0xFF3E424B),
         ),

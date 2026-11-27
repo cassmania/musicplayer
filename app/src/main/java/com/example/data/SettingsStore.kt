@@ -6,13 +6,16 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.GlassBlurIntensity
 import com.example.model.LanguageMode
 import com.example.model.PlayerSettings
 import com.example.model.SortOrder
+import com.example.playback.CrossfadeMath
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlin.math.roundToInt
 
 private val Context.dataStore by preferencesDataStore(name = "macamp_settings")
 
@@ -21,6 +24,7 @@ class SettingsStore(private val context: Context) {
 
   private object Keys {
     val ACTIVE_SKIN_ID = stringPreferencesKey("active_skin_id")
+    val GLASS_BLUR_INTENSITY = stringPreferencesKey("glass_blur_intensity")
     val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
     val ACTIVE_EQ_PRESET_ID = stringPreferencesKey("active_eq_preset_id")
     val IS_10_BAND = booleanPreferencesKey("is_10_band")
@@ -31,7 +35,9 @@ class SettingsStore(private val context: Context) {
     val CONCURRENT_PLAYBACK = booleanPreferencesKey("concurrent_playback")
     val CROSSFADE_ENABLED = booleanPreferencesKey("crossfade_enabled")
     val CROSSFADE_DURATION = intPreferencesKey("crossfade_duration")
+    val CROSSFADE_DURATION_MS = intPreferencesKey("crossfade_duration_ms")
     val GAPLESS_ENABLED = booleanPreferencesKey("gapless_enabled")
+    val SHAKE_TO_SKIP_ENABLED = booleanPreferencesKey("shake_to_skip_enabled")
     val PAUSE_ON_DISCONNECT = booleanPreferencesKey("pause_on_disconnect")
     val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
     val DOCK_FLOATING_GLOW = booleanPreferencesKey("dock_floating_glow")
@@ -57,8 +63,18 @@ class SettingsStore(private val context: Context) {
         } ?: SortOrder.TITLE
       val savedSortAsc = prefs[Keys.LIBRARY_SORT_ASCENDING] ?: savedSort.defaultAscending
 
+      val savedBlur =
+        prefs[Keys.GLASS_BLUR_INTENSITY]?.let { name ->
+          GlassBlurIntensity.entries.firstOrNull { it.name == name }
+        } ?: GlassBlurIntensity.FROSTED
+
+      val savedCrossfadeMs =
+        (prefs[Keys.CROSSFADE_DURATION_MS] ?: ((prefs[Keys.CROSSFADE_DURATION] ?: 4) * 1000))
+          .coerceIn(CrossfadeMath.MIN_DURATION_MS, CrossfadeMath.MAX_DURATION_MS)
+
       PlayerSettings(
         activeSkinId = prefs[Keys.ACTIVE_SKIN_ID] ?: "royal_blue",
+        glassBlurIntensity = savedBlur,
         eqEnabled = prefs[Keys.EQ_ENABLED] ?: true,
         activeEqPresetId = prefs[Keys.ACTIVE_EQ_PRESET_ID] ?: "electronic",
         is10BandMode = prefs[Keys.IS_10_BAND] ?: true,
@@ -68,8 +84,9 @@ class SettingsStore(private val context: Context) {
         virtualizer = prefs[Keys.VIRTUALIZER] ?: 700,
         concurrentPlayback = prefs[Keys.CONCURRENT_PLAYBACK] ?: false,
         crossfadeEnabled = prefs[Keys.CROSSFADE_ENABLED] ?: false,
-        crossfadeDurationSec = prefs[Keys.CROSSFADE_DURATION] ?: 4,
+        crossfadeDurationMs = savedCrossfadeMs,
         gaplessEnabled = prefs[Keys.GAPLESS_ENABLED] ?: true,
+        shakeToSkipEnabled = prefs[Keys.SHAKE_TO_SKIP_ENABLED] ?: true,
         pauseOnDisconnect = prefs[Keys.PAUSE_ON_DISCONNECT] ?: true,
         notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
         dockFloatingGlow = prefs[Keys.DOCK_FLOATING_GLOW] ?: true,
@@ -84,6 +101,10 @@ class SettingsStore(private val context: Context) {
 
   suspend fun updateSkin(skinId: String) {
     context.dataStore.edit { it[Keys.ACTIVE_SKIN_ID] = skinId }
+  }
+
+  suspend fun setGlassBlurIntensity(intensity: GlassBlurIntensity) {
+    context.dataStore.edit { it[Keys.GLASS_BLUR_INTENSITY] = intensity.name }
   }
 
   suspend fun updateEqState(
@@ -110,15 +131,23 @@ class SettingsStore(private val context: Context) {
     context.dataStore.edit { it[Keys.CONCURRENT_PLAYBACK] = enabled }
   }
 
-  suspend fun setCrossfade(enabled: Boolean, durationSec: Int? = null) {
+  suspend fun setCrossfade(enabled: Boolean, durationMs: Int? = null) {
     context.dataStore.edit {
       it[Keys.CROSSFADE_ENABLED] = enabled
-      if (durationSec != null) it[Keys.CROSSFADE_DURATION] = durationSec
+      if (durationMs != null) {
+        val clamped = durationMs.coerceIn(CrossfadeMath.MIN_DURATION_MS, CrossfadeMath.MAX_DURATION_MS)
+        it[Keys.CROSSFADE_DURATION_MS] = clamped
+        it[Keys.CROSSFADE_DURATION] = (clamped / 1000f).roundToInt().coerceAtLeast(1)
+      }
     }
   }
 
   suspend fun setGapless(enabled: Boolean) {
     context.dataStore.edit { it[Keys.GAPLESS_ENABLED] = enabled }
+  }
+
+  suspend fun setShakeToSkip(enabled: Boolean) {
+    context.dataStore.edit { it[Keys.SHAKE_TO_SKIP_ENABLED] = enabled }
   }
 
   suspend fun setPauseOnDisconnect(enabled: Boolean) {

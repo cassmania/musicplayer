@@ -22,6 +22,7 @@ data class TrackEntity(
   val artist: String,
   val album: String,
   val folderName: String,
+  val genre: String = "Unknown",
   val uriString: String,
   val durationMs: Long,
   val playCount: Int = 0,
@@ -89,6 +90,19 @@ data class LyricsCacheEntity(
   val fetchedAt: Long = System.currentTimeMillis(),
 )
 
+@Entity(tableName = "smart_playlists")
+data class SmartPlaylistEntity(
+  @PrimaryKey val id: String,
+  val titleKo: String,
+  val titleEn: String,
+  val ruleType: String,
+  val filterValue: String? = null,
+  val minPlayCount: Int = 0,
+  val maxTracks: Int = 25,
+  val isSystemPreset: Boolean = true,
+  val createdAt: Long = System.currentTimeMillis(),
+)
+
 @Dao
 interface TrackDao {
   @Query("SELECT * FROM tracks ORDER BY title ASC")
@@ -120,6 +134,48 @@ interface TrackDao {
 
   @Query("DELETE FROM tracks WHERE id = :trackId")
   suspend fun deleteTrack(trackId: String)
+
+  @Query("UPDATE tracks SET genre = :genre WHERE id = :id AND (genre = 'Unknown' OR genre = '')")
+  suspend fun updateGenreIfUnknown(id: String, genre: String)
+
+  @Query("SELECT * FROM tracks WHERE LOWER(genre) = LOWER(:genre) ORDER BY playCount DESC, lastPlayedAt DESC, title ASC LIMIT :limit")
+  suspend fun queryTracksByGenre(genre: String, limit: Int): List<TrackEntity>
+
+  @Query("SELECT * FROM tracks WHERE playCount >= :minPlays ORDER BY playCount DESC, lastPlayedAt DESC, title ASC LIMIT :limit")
+  suspend fun queryTracksByPlayFrequency(minPlays: Int, limit: Int): List<TrackEntity>
+
+  @Query(
+    """
+    SELECT t.* FROM tracks t
+    INNER JOIN (
+      SELECT artist, SUM(playCount) AS totalPlays
+      FROM tracks
+      GROUP BY artist
+    ) a ON t.artist = a.artist
+    ORDER BY a.totalPlays DESC, t.playCount DESC, t.title ASC
+    LIMIT :limit
+    """,
+  )
+  suspend fun queryTracksByArtistPopularity(limit: Int): List<TrackEntity>
+
+  @Query(
+    """
+    SELECT * FROM tracks
+    WHERE playCount > 0
+    ORDER BY playCount DESC, lastPlayedAt DESC, title ASC
+    LIMIT :limit
+    """,
+  )
+  suspend fun queryMostPlayedTracks(limit: Int): List<TrackEntity>
+
+  @Query(
+    """
+    SELECT * FROM tracks
+    ORDER BY CASE WHEN dateAdded > 0 THEN dateAdded ELSE lastPlayedAt END DESC, title ASC
+    LIMIT :limit
+    """,
+  )
+  suspend fun queryRecentlyAddedTracks(limit: Int): List<TrackEntity>
 }
 
 @Dao
@@ -159,6 +215,21 @@ interface LibraryDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertVideos(videos: List<VideoEntity>)
+
+  @Query("SELECT * FROM smart_playlists ORDER BY isSystemPreset DESC, createdAt DESC")
+  fun observeSmartPlaylists(): Flow<List<SmartPlaylistEntity>>
+
+  @Query("SELECT COUNT(*) FROM smart_playlists")
+  suspend fun countSmartPlaylists(): Int
+
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insertSmartPlaylistsIgnore(playlists: List<SmartPlaylistEntity>)
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertSmartPlaylist(playlist: SmartPlaylistEntity)
+
+  @Query("DELETE FROM smart_playlists WHERE id = :id")
+  suspend fun deleteSmartPlaylist(id: String)
 }
 
 @Dao
@@ -182,8 +253,9 @@ interface LyricsDao {
     OtaPresetEntity::class,
     VideoEntity::class,
     LyricsCacheEntity::class,
+    SmartPlaylistEntity::class,
   ],
-  version = 3,
+  version = 5,
   exportSchema = false,
 )
 abstract class MacAmpDatabase : RoomDatabase() {
@@ -222,6 +294,44 @@ abstract class MacAmpDatabase : RoomDatabase() {
         }
       }
 
+    private val MIGRATION_3_4 =
+      object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          db.execSQL("ALTER TABLE tracks ADD COLUMN genre TEXT NOT NULL DEFAULT 'Unknown'")
+          db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS smart_playlists (
+              id TEXT NOT NULL PRIMARY KEY,
+              titleKo TEXT NOT NULL,
+              titleEn TEXT NOT NULL,
+              ruleType TEXT NOT NULL,
+              filterValue TEXT,
+              minPlayCount INTEGER NOT NULL DEFAULT 0,
+              maxTracks INTEGER NOT NULL DEFAULT 25,
+              isSystemPreset INTEGER NOT NULL DEFAULT 1,
+              createdAt INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+          )
+        }
+      }
+
+    private val MIGRATION_4_5 =
+      object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+          val now = System.currentTimeMillis()
+          db.execSQL(
+            """
+            INSERT OR IGNORE INTO smart_playlists
+              (id, titleKo, titleEn, ruleType, filterValue, minPlayCount, maxTracks, isSystemPreset, createdAt)
+            VALUES
+              ('smart_most_played', '최다 재생', 'Most Played', 'MOST_PLAYED', NULL, 1, 25, 1, ${now + 2000L}),
+              ('smart_recently_added', '최근 추가된 곡', 'Recently Added', 'RECENTLY_ADDED', NULL, 0, 25, 1, ${now + 1000L})
+            """.trimIndent(),
+          )
+        }
+      }
+
     fun getInstance(context: Context): MacAmpDatabase {
       return instance
         ?: synchronized(this) {
@@ -231,7 +341,7 @@ abstract class MacAmpDatabase : RoomDatabase() {
               MacAmpDatabase::class.java,
               "macamp_library.db",
             )
-              .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+              .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
               .build()
               .also { instance = it }
         }

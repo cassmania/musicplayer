@@ -5,7 +5,9 @@ import com.example.data.MacAmpDatabase
 import com.example.model.LyricLine
 import com.example.model.LyricsState
 import com.example.model.TrackItem
+import java.io.File
 import java.io.IOException
+import java.net.URI
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +80,24 @@ object LrcParser {
       .toList()
   }
 
+  fun extractMetadata(rawLrc: String): Pair<String?, String?> {
+    val titleMatch = Regex("""\[ti:([^\]\r\n]+)]""", RegexOption.IGNORE_CASE).find(rawLrc)
+    val artistMatch = Regex("""\[ar:([^\]\r\n]+)]""", RegexOption.IGNORE_CASE).find(rawLrc)
+    return titleMatch?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() } to
+      artistMatch?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+  }
+
+  fun findSiblingLrcFile(audioUriString: String): File? {
+    if (!audioUriString.startsWith("file://", ignoreCase = true)) return null
+    return runCatching {
+      val audioFile = File(URI(audioUriString))
+      val parent = audioFile.parentFile ?: return null
+      val baseName = audioFile.nameWithoutExtension
+      val candidate = File(parent, "$baseName.lrc")
+      candidate.takeIf { it.exists() && it.isFile && it.canRead() }
+    }.getOrNull()
+  }
+
   fun findActiveLineIndex(lines: List<LyricLine>, positionMs: Long): Int {
     if (lines.isEmpty()) return -1
     var active = -1
@@ -126,6 +146,17 @@ class LyricsRepository(
         val cached = db.lyricsDao().getLyricsForTrack(track.id)
         if (cached != null) {
           return@withContext cached.toLoadedState(track.id)
+        }
+        val sidecar = LrcParser.findSiblingLrcFile(track.uriString)
+        if (sidecar != null) {
+          val rawSidecar = runCatching { sidecar.readText() }.getOrNull().orEmpty()
+          if (rawSidecar.isNotBlank()) {
+            return@withContext importLocalLrcText(
+              track = track,
+              rawContent = rawSidecar,
+              sourceLabel = "Local .lrc",
+            )
+          }
         }
       }
 
@@ -186,6 +217,39 @@ class LyricsRepository(
           queryArtist = queryArtist,
         )
       }
+    }
+
+  suspend fun importLocalLrcText(
+    track: TrackItem,
+    rawContent: String,
+    sourceLabel: String = "Local .lrc",
+  ): LyricsState =
+    withContext(Dispatchers.IO) {
+      val trimmed = rawContent.trim()
+      if (trimmed.isEmpty()) {
+        return@withContext LyricsState.Error(
+          trackId = track.id,
+          message = "Selected LRC file is empty",
+          queryTitle = track.title,
+          queryArtist = track.artist,
+        )
+      }
+      val (metaTitle, metaArtist) = LrcParser.extractMetadata(trimmed)
+      val synced = LrcParser.parseLrc(trimmed)
+      val plain = if (synced.isEmpty()) trimmed else null
+      val entity =
+        LyricsCacheEntity(
+          trackId = track.id,
+          matchedTitle = metaTitle ?: track.title,
+          matchedArtist = metaArtist ?: track.artist,
+          syncedLyrics = if (synced.isNotEmpty()) trimmed else null,
+          plainLyrics = plain,
+          isInstrumental = false,
+          sourceLabel = sourceLabel,
+          fetchedAt = System.currentTimeMillis(),
+        )
+      db.lyricsDao().upsertLyrics(entity)
+      entity.toLoadedState(trackId = track.id, fromCache = false)
     }
 
   private fun queryLrcLibGet(

@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
@@ -35,28 +37,37 @@ import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.LanguageMode
+import com.example.model.LyricsState
 import com.example.model.RepeatMode
+import com.example.ui.components.BlurredArtworkBackdrop
 import com.example.ui.components.MacTrafficLights
 import com.example.ui.components.MiniSpectrumBars
+import com.example.ui.components.PlaybackProgressSlider
 import com.example.ui.components.SquircleArtwork
 import com.example.ui.components.SquircleShapeLarge
+import com.example.ui.components.SyncedLyricsHeadlinePill
+import com.example.ui.components.SyncedLyricsOverlay
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.LocalMacAmpSkin
 import com.example.ui.theme.TextPrimary
@@ -79,27 +90,32 @@ fun NowPlayingScreen(
   onOpenQueue: () -> Unit,
   onOpenSleepTimer: () -> Unit,
   onShareTrack: () -> Unit,
+  lyricsState: LyricsState = state.lyricsState,
+  onRefreshLyrics: (String?, String?) -> Unit = { _, _ -> },
+  onLoadLrcFile: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalMacAmpSkin.current
   val isEn = state.settings.language == LanguageMode.EN
   val pb = state.playback
   val track = pb.currentTrack
+  var showLyricsOverlay by rememberSaveable { mutableStateOf(false) }
 
-  Box(
-    modifier =
-      modifier
-        .fillMaxSize()
-        .background(
-          Brush.verticalGradient(
-            colors = listOf(skin.topGradient, skin.bottomGradient, Color(0xFF06070A)),
-          ),
-        )
-        .navigationBarsPadding()
-        .padding(horizontal = 20.dp),
+  BackHandler(enabled = showLyricsOverlay) {
+    showLyricsOverlay = false
+  }
+
+  BlurredArtworkBackdrop(
+    track = track,
+    isPlaying = pb.isPlaying,
+    modifier = modifier.fillMaxSize(),
   ) {
     Column(
-      modifier = Modifier.fillMaxSize(),
+      modifier =
+        Modifier
+          .fillMaxSize()
+          .navigationBarsPadding()
+          .padding(horizontal = 20.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       // macOS Window Title Bar
@@ -112,43 +128,92 @@ fun NowPlayingScreen(
           onClick = onBack,
           modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_close"),
         ) {
-          Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "닫기", tint = TextPrimary, modifier = Modifier.size(28.dp))
+          Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = if (isEn) "Close" else "닫기", tint = TextPrimary, modifier = Modifier.size(28.dp))
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
           MacTrafficLights()
           Spacer(Modifier.height(4.dp))
           Text(
-            text = if (isEn) "NOW PLAYING" else "현재 재생 중",
+            text =
+              if (showLyricsOverlay) (if (isEn) "SYNCED LYRICS" else "싱크 가사")
+              else (if (isEn) "NOW PLAYING" else "현재 재생 중"),
             style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
+            color = if (showLyricsOverlay) skin.accent else TextSecondary,
+            fontWeight = if (showLyricsOverlay) FontWeight.Bold else FontWeight.Medium,
           )
         }
         Row {
+          IconToggleButton(
+            checked = showLyricsOverlay,
+            onCheckedChange = { showLyricsOverlay = it },
+            colors =
+              IconButtonDefaults.iconToggleButtonColors(
+                containerColor = Color.Transparent,
+                contentColor = TextPrimary,
+                checkedContainerColor = skin.accent.copy(alpha = 0.24f),
+                checkedContentColor = skin.accent,
+              ),
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_lyrics_toggle"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Lyrics,
+              contentDescription = if (isEn) "Toggle synced lyrics overlay" else "싱크 가사 오버레이 전환",
+            )
+          }
           IconButton(
             onClick = onGoHome,
             modifier = Modifier.minimumInteractiveComponentSize().testTag("now_playing_home"),
           ) {
-            Icon(Icons.Rounded.Home, contentDescription = "홈", tint = TextPrimary)
+            Icon(Icons.Rounded.Home, contentDescription = if (isEn) "Home" else "홈", tint = TextPrimary)
           }
           IconButton(onClick = onShareTrack, modifier = Modifier.minimumInteractiveComponentSize()) {
-            Icon(Icons.Rounded.Share, contentDescription = "공유", tint = TextPrimary)
+            Icon(Icons.Rounded.Share, contentDescription = if (isEn) "Share" else "공유", tint = TextPrimary)
           }
         }
       }
 
-      Spacer(Modifier.weight(0.5f))
-
-      // Hero Squircle Album Art
+      // Hero Stage: Artwork + Smooth Synced LRC Lyric Overlay
       Box(
-        modifier =
-          Modifier
-            .shadow(28.dp, RoundedCornerShape(34.dp))
-            .clip(RoundedCornerShape(34.dp)),
+        modifier = Modifier.fillMaxWidth().weight(1f),
+        contentAlignment = Alignment.Center,
       ) {
-        SquircleArtwork(track = track, size = 276.dp, cornerRadius = 34.dp)
+        Box(contentAlignment = Alignment.BottomCenter) {
+          Box(
+            modifier =
+              Modifier
+                .shadow(28.dp, RoundedCornerShape(34.dp))
+                .clip(RoundedCornerShape(34.dp))
+                .clickable { showLyricsOverlay = true },
+          ) {
+            SquircleArtwork(track = track, size = 276.dp, cornerRadius = 34.dp)
+          }
+
+          if (!showLyricsOverlay) {
+            SyncedLyricsHeadlinePill(
+              lyricsState = lyricsState,
+              positionMs = pb.positionMs,
+              isEn = isEn,
+              onClick = { showLyricsOverlay = true },
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            )
+          }
+        }
+
+        SyncedLyricsOverlay(
+          visible = showLyricsOverlay,
+          track = track,
+          lyricsState = lyricsState,
+          positionMs = pb.positionMs,
+          isEn = isEn,
+          onSeek = onSeek,
+          onRefreshLyrics = onRefreshLyrics,
+          onLoadLrcFile = onLoadLrcFile,
+          onDismiss = { showLyricsOverlay = false },
+          modifier = Modifier.fillMaxSize().padding(vertical = 4.dp),
+        )
       }
 
-      Spacer(Modifier.height(24.dp))
+      Spacer(Modifier.height(16.dp))
 
       // Track Title, Artist & Favorite
       Row(
@@ -182,38 +247,42 @@ fun NowPlayingScreen(
           ) {
             Icon(
               imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-              contentDescription = "즐겨찾기",
+              contentDescription = if (isEn) "Favorite" else "즐겨찾기",
               tint = if (track.isFavorite) Color(0xFFFF4D6D) else TextPrimary,
             )
           }
         }
       }
 
-      Spacer(Modifier.height(16.dp))
+      Spacer(Modifier.height(14.dp))
 
-      // Scrubbable Seekbar
+      // Scrubbable Seekbar with granular haptic markers
       val duration = pb.durationMs.coerceAtLeast(1L)
-      val progress = (pb.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-      Slider(
-        value = progress,
-        onValueChange = { ratio -> onSeek((ratio * duration).toLong()) },
-        colors =
-          SliderDefaults.colors(
-            thumbColor = Color.White,
-            activeTrackColor = skin.accent,
-            inactiveTrackColor = Color.White.copy(alpha = 0.2f),
-          ),
+      var previewRatio by remember { mutableStateOf<Float?>(null) }
+      val displayedPosMs = previewRatio?.let { (it * duration).toLong() } ?: pb.positionMs
+      PlaybackProgressSlider(
+        positionMs = pb.positionMs,
+        durationMs = duration,
+        accentColor = skin.accent,
+        compact = false,
+        onPreviewRatioChange = { previewRatio = it },
+        onSeek = onSeek,
         modifier = Modifier.fillMaxWidth().testTag("now_playing_seekbar"),
       )
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Text(formatDuration(pb.positionMs), style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+        Text(
+          text = formatDuration(displayedPosMs),
+          style = MaterialTheme.typography.labelMedium,
+          color = if (previewRatio != null) skin.accent else TextSecondary,
+          fontWeight = if (previewRatio != null) FontWeight.Bold else FontWeight.Medium,
+        )
         Text(formatDuration(duration), style = MaterialTheme.typography.labelMedium, color = TextSecondary)
       }
 
-      Spacer(Modifier.height(18.dp))
+      Spacer(Modifier.height(16.dp))
 
       // Transport Controls
       Row(
@@ -221,15 +290,28 @@ fun NowPlayingScreen(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        IconButton(onClick = onToggleShuffle, modifier = Modifier.minimumInteractiveComponentSize()) {
+        IconToggleButton(
+          checked = pb.shuffleEnabled,
+          onCheckedChange = { onToggleShuffle() },
+          colors =
+            IconButtonDefaults.iconToggleButtonColors(
+              containerColor = Color.Transparent,
+              contentColor = TextSecondary,
+              checkedContainerColor = skin.accent.copy(alpha = 0.22f),
+              checkedContentColor = skin.accent,
+            ),
+          modifier =
+            Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("now_playing_shuffle_button"),
+        ) {
           Icon(
             Icons.Rounded.Shuffle,
-            contentDescription = "셔플",
-            tint = if (pb.shuffleEnabled) skin.accent else TextSecondary,
+            contentDescription = if (isEn) "Shuffle" else "셔플",
           )
         }
         IconButton(onClick = onPrev, modifier = Modifier.size(56.dp)) {
-          Icon(Icons.Rounded.SkipPrevious, contentDescription = "이전 곡", tint = TextPrimary, modifier = Modifier.size(36.dp))
+          Icon(Icons.Rounded.SkipPrevious, contentDescription = if (isEn) "Previous" else "이전 곡", tint = TextPrimary, modifier = Modifier.size(36.dp))
         }
         Box(
           modifier =
@@ -249,32 +331,56 @@ fun NowPlayingScreen(
           )
         }
         IconButton(onClick = onNext, modifier = Modifier.size(56.dp)) {
-          Icon(Icons.Rounded.SkipNext, contentDescription = "다음 곡", tint = TextPrimary, modifier = Modifier.size(36.dp))
+          Icon(Icons.Rounded.SkipNext, contentDescription = if (isEn) "Next" else "다음 곡", tint = TextPrimary, modifier = Modifier.size(36.dp))
         }
         IconButton(onClick = onCycleRepeat, modifier = Modifier.minimumInteractiveComponentSize()) {
           Icon(
             imageVector = if (pb.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-            contentDescription = "반복",
+            contentDescription = if (isEn) "Repeat" else "반복",
             tint = if (pb.repeatMode != RepeatMode.OFF) skin.accent else TextSecondary,
           )
         }
       }
 
-      Spacer(Modifier.weight(0.6f))
+      Spacer(Modifier.height(16.dp))
 
-      // Bottom Frosted Dock Actions (EQ, Sleep Timer, Rust Engine Pill)
+      // Bottom Frosted Dock Actions (Lyrics, EQ, Queue, Sleep Timer)
+      val lyricsPillBg by animateColorAsState(
+        targetValue = if (showLyricsOverlay) skin.accent.copy(alpha = 0.24f) else Color.Transparent,
+        label = "dock_lyrics_bg",
+      )
       Row(
         modifier =
           Modifier
             .fillMaxWidth()
             .padding(bottom = 16.dp)
             .clip(SquircleShapeLarge)
-            .background(Color.White.copy(alpha = 0.08f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.14f), SquircleShapeLarge)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .background(skin.glassSurface)
+            .border(0.8.dp, skin.glassBorder, SquircleShapeLarge)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
       ) {
+        Row(
+          modifier =
+            Modifier
+              .clip(CircleShape)
+              .background(lyricsPillBg)
+              .clickable { showLyricsOverlay = !showLyricsOverlay }
+              .padding(horizontal = 10.dp, vertical = 6.dp)
+              .testTag("now_playing_dock_lyrics_button"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Icon(Icons.Rounded.Lyrics, contentDescription = null, tint = skin.accent, modifier = Modifier.size(18.dp))
+          Text(
+            text = if (isEn) "Lyrics" else "가사",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = TextPrimary,
+          )
+        }
+
         Row(
           modifier =
             Modifier
@@ -283,11 +389,11 @@ fun NowPlayingScreen(
               .padding(horizontal = 10.dp, vertical = 6.dp)
               .testTag("now_playing_eq_button"),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
           Icon(Icons.Rounded.Tune, contentDescription = null, tint = skin.accent, modifier = Modifier.size(18.dp))
           Text(
-            text = if (isEn) "EQ" else "이퀄라이저",
+            text = if (isEn) "EQ" else "이퀄",
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
             color = TextPrimary,
@@ -311,9 +417,7 @@ fun NowPlayingScreen(
             modifier = Modifier.size(18.dp),
           )
           Text(
-            text =
-              if (isEn) "Queue (${pb.upcomingEntries.size})"
-              else "대기열 (${pb.upcomingEntries.size})",
+            text = "${pb.upcomingEntries.size}",
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
             color = TextPrimary,
@@ -327,7 +431,7 @@ fun NowPlayingScreen(
               .clickable(onClick = onOpenSleepTimer)
               .padding(horizontal = 10.dp, vertical = 6.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
           Icon(Icons.Rounded.Timer, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(18.dp))
           Text(

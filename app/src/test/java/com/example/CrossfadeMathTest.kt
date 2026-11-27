@@ -3,6 +3,7 @@ package com.example
 import com.example.playback.CrossfadeMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,6 +30,32 @@ class CrossfadeMathTest {
     assertEquals(4000L, CrossfadeMath.computeEffectiveFadeMs(4, 180_000L))
     assertEquals(2100L, CrossfadeMath.computeEffectiveFadeMs(8, 5000L))
     assertEquals(12_000L, CrossfadeMath.computeEffectiveFadeMs(30, 240_000L))
+  }
+
+  @Test
+  fun exactMillisecondFadeDuration_preservesSubSecondAndClampsRange() {
+    assertEquals(250, CrossfadeMath.clampDurationMs(50))
+    assertEquals(1750, CrossfadeMath.clampDurationMs(1750))
+    assertEquals(12_000, CrossfadeMath.clampDurationMs(20_000))
+
+    assertEquals(0L, CrossfadeMath.computeEffectiveFadeMsExact(1500, 1999L))
+    assertEquals(350L, CrossfadeMath.computeEffectiveFadeMsExact(350, 120_000L))
+    assertEquals(4250L, CrossfadeMath.computeEffectiveFadeMsExact(4250, 180_000L))
+    assertEquals(2100L, CrossfadeMath.computeEffectiveFadeMsExact(6500, 5000L))
+    assertEquals(12_000L, CrossfadeMath.computeEffectiveFadeMsExact(18_000, 240_000L))
+  }
+
+  @Test
+  fun parseValidatedDurationMs_acceptsValidIntegersWithinBounds() {
+    assertEquals(250, CrossfadeMath.parseValidatedDurationMs("250"))
+    assertEquals(4325, CrossfadeMath.parseValidatedDurationMs(" 4325 "))
+    assertEquals(12_000, CrossfadeMath.parseValidatedDurationMs("12000"))
+
+    assertNull(CrossfadeMath.parseValidatedDurationMs(""))
+    assertNull(CrossfadeMath.parseValidatedDurationMs("abc"))
+    assertNull(CrossfadeMath.parseValidatedDurationMs("249"))
+    assertNull(CrossfadeMath.parseValidatedDurationMs("12001"))
+    assertNull(CrossfadeMath.parseValidatedDurationMs("4.5"))
   }
 
   @Test

@@ -25,27 +25,37 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FiberNew
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -53,26 +63,39 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.SmartPlaylistEngine
 import com.example.model.LanguageMode
+import com.example.model.LibrarySearchResults
 import com.example.model.LibrarySorter
 import com.example.model.LibraryTab
 import com.example.model.PlaylistItem
+import com.example.model.SearchFilterScope
+import com.example.model.SmartPlaylistItem
+import com.example.model.SmartPlaylistRuleType
 import com.example.model.SortOrder
 import com.example.model.TrackItem
 import com.example.ui.components.SquircleArtwork
@@ -93,6 +116,7 @@ fun LibraryScreen(
   onSelectTab: (LibraryTab) -> Unit,
   onToggleSearch: () -> Unit,
   onSearchQueryChange: (String) -> Unit,
+  onSearchFilterScopeChange: (SearchFilterScope) -> Unit,
   onSortOrderChange: (SortOrder) -> Unit,
   onToggleSortDirection: () -> Unit,
   onPlayTracks: (List<TrackItem>, Int, Boolean) -> Unit,
@@ -106,6 +130,9 @@ fun LibraryScreen(
   onCreatePlaylist: (String, List<String>) -> Unit,
   onAddTrackToPlaylist: (Long, String) -> Unit,
   onDeletePlaylist: (Long) -> Unit,
+  onCreateSmartPlaylist: (String, SmartPlaylistRuleType, String?, Int, Int) -> Unit,
+  onAutoGenerateSmartPlaylists: () -> Unit,
+  onDeleteSmartPlaylist: (String) -> Unit,
   onPlayNext: (TrackItem) -> Unit,
   onAddToQueue: (TrackItem) -> Unit,
   onShareTrack: (TrackItem) -> Unit,
@@ -114,36 +141,89 @@ fun LibraryScreen(
   modifier: Modifier = Modifier,
 ) {
   val isEn = state.settings.language == LanguageMode.EN
+  val skin = LocalMacAmpSkin.current
+  val focusManager = LocalFocusManager.current
+  val searchFocusRequester = remember { FocusRequester() }
+  var isSearchFocused by remember { mutableStateOf(false) }
+  var showFilterChipsManual by remember { mutableStateOf(false) }
   var contextTrack by remember { mutableStateOf<TrackItem?>(null) }
   var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+  var showCreateSmartDialog by remember { mutableStateOf(false) }
+
+  val showScopeChips =
+    showFilterChipsManual ||
+      isSearchFocused ||
+      state.isSearchVisible ||
+      state.searchQuery.isNotBlank() ||
+      state.searchFilterScope != SearchFilterScope.ALL
 
   Column(modifier = modifier.fillMaxSize()) {
     com.example.ui.components.MacOsTopBar(
       hasOtaUpdate = state.otaStatus?.hasUpdate == true,
       onHomeClick = { onSelectTab(LibraryTab.FOR_YOU) },
-      onSearchClick = onToggleSearch,
+      onSearchClick = {
+        showFilterChipsManual = true
+        searchFocusRequester.requestFocus()
+      },
       onVideoClick = onOpenVideo,
       onSettingsClick = onOpenSettings,
     )
 
-    AnimatedVisibility(visible = state.isSearchVisible) {
-      OutlinedTextField(
-        value = state.searchQuery,
-        onValueChange = onSearchQueryChange,
-        placeholder = { Text(if (isEn) "Search songs, artists, vaults..." else "노래, 아티스트, 폴더 검색...") },
-        singleLine = true,
-        trailingIcon = {
-          IconButton(onClick = onToggleSearch) {
-            Icon(Icons.Rounded.Close, contentDescription = "닫기")
-          }
-        },
-        shape = SquircleShapeMedium,
+    // Persistent Top Library Search Bar
+    LibrarySearchBar(
+      query = state.searchQuery,
+      isEn = isEn,
+      accent = skin.accent,
+      focusRequester = searchFocusRequester,
+      showFiltersActive = showScopeChips,
+      onFocusChanged = { focused -> isSearchFocused = focused },
+      onQueryChange = onSearchQueryChange,
+      onClearQuery = {
+        onSearchQueryChange("")
+        onSearchFilterScopeChange(SearchFilterScope.ALL)
+        focusManager.clearFocus()
+      },
+      onToggleFilters = { showFilterChipsManual = !showFilterChipsManual },
+      onSearchSubmit = { focusManager.clearFocus() },
+    )
+
+    AnimatedVisibility(visible = showScopeChips) {
+      Row(
         modifier =
           Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .testTag("library_search_input"),
-      )
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        SearchFilterScope.entries.forEach { scope ->
+          val selected = state.searchFilterScope == scope
+          Box(
+            modifier =
+              Modifier
+                .heightIn(min = 48.dp)
+                .clip(CircleShape)
+                .background(if (selected) skin.accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f))
+                .border(
+                  width = 0.8.dp,
+                  color = if (selected) skin.accent else Color.White.copy(alpha = 0.14f),
+                  shape = CircleShape,
+                )
+                .clickable { onSearchFilterScopeChange(scope) }
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("search_scope_${scope.name.lowercase()}"),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = if (isEn) scope.labelEn else scope.labelKo,
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+              color = if (selected) Color.White else TextSecondary,
+            )
+          }
+        }
+      }
     }
 
     // Horizontal Category Pills matching reference screenshots _09 & _11
@@ -183,15 +263,42 @@ fun LibraryScreen(
 
     when (state.selectedTab) {
       LibraryTab.FOR_YOU ->
-        ForYouContent(
-          state = state,
-          isEn = isEn,
-          onPlayTracks = onPlayTracks,
-          onOpenCollection = onOpenCollection,
-          onOpenRecap = onOpenRecap,
-          onPickAudioFiles = onPickAudioFiles,
-          onPickVaultFolder = onPickVaultFolder,
-        )
+        if (state.searchQuery.isNotBlank()) {
+          LibrarySearchResultsContent(
+            query = state.searchQuery,
+            scope = state.searchFilterScope,
+            results = state.searchResults,
+            activeTrackId = state.playback.currentTrack?.id,
+            isEn = isEn,
+            onPlayTracks = onPlayTracks,
+            onToggleFavorite = onToggleFavorite,
+            onMoreClick = { contextTrack = it },
+            onOpenCollection = onOpenCollection,
+            onClearSearch = {
+              onSearchQueryChange("")
+              onSearchFilterScopeChange(SearchFilterScope.ALL)
+              focusManager.clearFocus()
+            },
+          )
+        } else {
+          ForYouContent(
+            state = state,
+            isEn = isEn,
+            onPlayTracks = onPlayTracks,
+            onOpenCollection = onOpenCollection,
+            onOpenSmartPlaylist = { smart ->
+              val title = if (isEn) smart.titleEn else smart.titleKo
+              val showPlays =
+                smart.ruleType == SmartPlaylistRuleType.MOST_PLAYED ||
+                  smart.ruleType == SmartPlaylistRuleType.PLAY_FREQUENCY ||
+                  smart.ruleType == SmartPlaylistRuleType.ARTIST_POPULARITY
+              onOpenCollection(title, smart.tracks, showPlays)
+            },
+            onOpenRecap = onOpenRecap,
+            onPickAudioFiles = onPickAudioFiles,
+            onPickVaultFolder = onPickVaultFolder,
+          )
+        }
       LibraryTab.SONGS ->
         SongsContent(
           state = state,
@@ -210,6 +317,22 @@ fun LibraryScreen(
           state = state,
           isEn = isEn,
           onCreateClick = { showCreatePlaylistDialog = true },
+          onCreateSmartClick = { showCreateSmartDialog = true },
+          onAutoGenerateSmartPlaylists = onAutoGenerateSmartPlaylists,
+          onOpenSmartPlaylist = { smart ->
+            val title = if (isEn) smart.titleEn else smart.titleKo
+            val showPlays =
+              smart.ruleType == SmartPlaylistRuleType.MOST_PLAYED ||
+                smart.ruleType == SmartPlaylistRuleType.PLAY_FREQUENCY ||
+                smart.ruleType == SmartPlaylistRuleType.ARTIST_POPULARITY
+            onOpenCollection(title, smart.tracks, showPlays)
+          },
+          onPlaySmartPlaylist = { smart ->
+            if (smart.tracks.isNotEmpty()) {
+              onPlayTracks(smart.tracks, 0, false)
+            }
+          },
+          onDeleteSmartPlaylist = onDeleteSmartPlaylist,
           onOpenPlaylist = { pl ->
             val plTracks = pl.trackIds.mapNotNull { id -> state.tracks.firstOrNull { it.id == id } }
             onOpenCollection(pl.name, plTracks, false)
@@ -228,13 +351,14 @@ fun LibraryScreen(
         )
       LibraryTab.ALBUMS -> {
         val sortedAlbums =
-          state.tracks
-            .groupBy { it.album }
-            .entries
-            .sortedBy { it.key.lowercase() }
+          remember(state.tracks, state.searchQuery) {
+            LibrarySorter.filterAlbums(state.tracks, state.searchQuery)
+          }
         GroupedGridContent(
           items = sortedAlbums,
           icon = Icons.Rounded.Album,
+          isEn = isEn,
+          searchQuery = state.searchQuery,
           onOpenGroup = { title, list ->
             onOpenCollection(title, list.sortedBy { it.title.lowercase() }, false)
           },
@@ -242,13 +366,14 @@ fun LibraryScreen(
       }
       LibraryTab.ARTISTS -> {
         val sortedArtists =
-          state.tracks
-            .groupBy { it.artist }
-            .entries
-            .sortedBy { it.key.lowercase() }
+          remember(state.tracks, state.searchQuery) {
+            LibrarySorter.filterArtists(state.tracks, state.searchQuery)
+          }
         GroupedGridContent(
           items = sortedArtists,
           icon = Icons.Rounded.Person,
+          isEn = isEn,
+          searchQuery = state.searchQuery,
           onOpenGroup = { title, list ->
             onOpenCollection(
               title,
@@ -300,6 +425,18 @@ fun LibraryScreen(
       },
     )
   }
+
+  if (showCreateSmartDialog) {
+    CreateSmartPlaylistDialog(
+      availableGenres = SmartPlaylistEngine.extractAvailableGenres(state.tracks),
+      isEn = isEn,
+      onDismiss = { showCreateSmartDialog = false },
+      onCreate = { title, ruleType, filterValue, minPlays, maxTracks ->
+        onCreateSmartPlaylist(title, ruleType, filterValue, minPlays, maxTracks)
+        showCreateSmartDialog = false
+      },
+    )
+  }
 }
 
 @Composable
@@ -308,6 +445,7 @@ private fun ForYouContent(
   isEn: Boolean,
   onPlayTracks: (List<TrackItem>, Int, Boolean) -> Unit,
   onOpenCollection: (String, List<TrackItem>, Boolean) -> Unit,
+  onOpenSmartPlaylist: (SmartPlaylistItem) -> Unit,
   onOpenRecap: () -> Unit,
   onPickAudioFiles: () -> Unit,
   onPickVaultFolder: () -> Unit,
@@ -317,6 +455,7 @@ private fun ForYouContent(
   val favorites = state.favoriteTracks.ifEmpty { state.tracks }
   val recent = state.recentTracks
   val mostPlayed = state.mostPlayedTracks
+  val recentlyAdded = state.recentlyAddedTracks
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -422,6 +561,127 @@ private fun ForYouContent(
               fontWeight = FontWeight.SemiBold,
               color = TextPrimary,
             )
+          }
+        }
+      }
+    }
+
+    if (state.smartPlaylists.isNotEmpty()) {
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          SectionHeaderRow(
+            title = if (isEn) "Auto-Generated Playlists" else "자동 생성 재생목록",
+            onHeaderClick = {
+              state.smartPlaylists.firstOrNull()?.let(onOpenSmartPlaylist)
+            },
+          )
+          LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.testTag("auto_generated_playlists_row"),
+          ) {
+            items(state.smartPlaylists, key = { it.id }) { smart ->
+              val cardTitle = if (isEn) smart.titleEn else smart.titleKo
+              val cardSubtitle = if (isEn) smart.subtitleEn else smart.subtitleKo
+              val ruleIcon =
+                when (smart.ruleType) {
+                  SmartPlaylistRuleType.MOST_PLAYED -> Icons.Rounded.Whatshot
+                  SmartPlaylistRuleType.RECENTLY_ADDED -> Icons.Rounded.FiberNew
+                  SmartPlaylistRuleType.PLAY_FREQUENCY -> Icons.AutoMirrored.Rounded.TrendingUp
+                  SmartPlaylistRuleType.ARTIST_POPULARITY -> Icons.Rounded.Star
+                  SmartPlaylistRuleType.GENRE -> Icons.Rounded.MusicNote
+                }
+              Column(
+                modifier =
+                  Modifier
+                    .width(214.dp)
+                    .clip(SquircleShapeLarge)
+                    .background(
+                      Brush.linearGradient(
+                        listOf(
+                          skin.accent.copy(alpha = 0.22f),
+                          Color.White.copy(alpha = 0.06f),
+                        ),
+                      ),
+                    )
+                    .border(0.8.dp, skin.accent.copy(alpha = 0.35f), SquircleShapeLarge)
+                    .clickable { onOpenSmartPlaylist(smart) }
+                    .padding(12.dp)
+                    .testTag("for_you_smart_card_${smart.id}"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Box {
+                    SquircleArtwork(track = smart.tracks.firstOrNull(), size = 50.dp, cornerRadius = 12.dp)
+                    Box(
+                      modifier =
+                        Modifier
+                          .align(Alignment.BottomEnd)
+                          .size(20.dp)
+                          .clip(CircleShape)
+                          .background(skin.accent),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Icon(
+                        imageVector = ruleIcon,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp),
+                      )
+                    }
+                  }
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = cardTitle,
+                      style = MaterialTheme.typography.titleMedium,
+                      fontWeight = FontWeight.SemiBold,
+                      color = TextPrimary,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = cardSubtitle,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = TextSecondary,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+                if (smart.tracks.isNotEmpty()) {
+                  Row(
+                    modifier =
+                      Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.1f))
+                        .clickable { onPlayTracks(smart.tracks, 0, false) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("for_you_smart_play_${smart.id}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.PlayArrow,
+                      contentDescription = if (isEn) "Play $cardTitle" else "$cardTitle 재생",
+                      tint = skin.accent,
+                      modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                      text = if (isEn) "Play Mix" else "믹스 재생",
+                      style = MaterialTheme.typography.labelLarge,
+                      color = TextPrimary,
+                      maxLines = 1,
+                    )
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -595,6 +855,46 @@ private fun ForYouContent(
             },
             modifier = Modifier.padding(horizontal = 8.dp),
           )
+        }
+      }
+    }
+
+    // 최근 추가된 곡 >
+    if (recentlyAdded.isNotEmpty()) {
+      item {
+        Column(
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier.testTag("recently_added_section"),
+        ) {
+          SectionHeaderRow(
+            title = if (isEn) "Recently Added" else "최근 추가된 곡",
+            onHeaderClick = {
+              onOpenCollection(
+                if (isEn) "Recently Added" else "최근 추가된 곡",
+                recentlyAdded,
+                false,
+              )
+            },
+          )
+          recentlyAdded.take(4).forEachIndexed { idx, track ->
+            TrackListRow(
+              track = track,
+              isActive = state.playback.currentTrack?.id == track.id,
+              showPlayCount = false,
+              subtitleOverride =
+                "${track.artist} · ${formatTrackDateAdded(LibrarySorter.effectiveDateAdded(track), isEn)}",
+              onClick = { onPlayTracks(recentlyAdded, idx, false) },
+              onFavoriteClick = {},
+              onMoreClick = {
+                onOpenCollection(
+                  if (isEn) "Recently Added" else "최근 추가된 곡",
+                  recentlyAdded,
+                  false,
+                )
+              },
+              modifier = Modifier.padding(horizontal = 8.dp),
+            )
+          }
         }
       }
     }
@@ -792,52 +1092,66 @@ private fun SongsContent(
       )
     }
 
-    itemsIndexed(list, key = { _, t -> t.id }) { idx, track ->
-      val subtitleOverride =
-        when (state.sortOrder) {
-          SortOrder.ALBUM -> "${track.album} · ${track.artist}"
-          SortOrder.DATE_ADDED ->
-            "${track.artist} · ${formatTrackDateAdded(LibrarySorter.effectiveDateAdded(track), isEn)}"
-          else -> null
-        }
-      if (state.isMultiSelectMode) {
-        val checked = track.id in state.selectedTrackIds
-        Row(
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .clickable { onToggleTrackSelect(track.id) }
-              .padding(horizontal = 16.dp, vertical = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Icon(
-            imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-            contentDescription = null,
-            tint = if (checked) skin.accent else TextSecondary,
-          )
-          Spacer(Modifier.width(12.dp))
-          SquircleArtwork(track = track, size = 46.dp, cornerRadius = 11.dp)
-          Spacer(Modifier.width(12.dp))
-          Column {
-            Text(track.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-            Text(
-              text = subtitleOverride ?: track.artist,
-              style = MaterialTheme.typography.bodyMedium,
-              color = TextSecondary,
-            )
-          }
-        }
-      } else {
-        TrackListRow(
-          track = track,
-          isActive = state.playback.currentTrack?.id == track.id,
-          showPlayCount = state.sortOrder == SortOrder.MOST_PLAYED,
-          subtitleOverride = subtitleOverride,
-          onClick = { onPlayTracks(list, idx, false) },
-          onFavoriteClick = { onToggleFavorite(track.id) },
-          onMoreClick = { onMoreClick(track) },
-          modifier = Modifier.padding(horizontal = 8.dp),
+    if (list.isEmpty()) {
+      item {
+        SearchEmptyStateCard(
+          message =
+            if (state.searchQuery.isNotBlank()) {
+              if (isEn) "No matching songs found for \"${state.searchQuery.trim()}\""
+              else "\"${state.searchQuery.trim()}\"에 일치하는 곡이 없습니다"
+            } else {
+              if (isEn) "No songs in library yet" else "라이브러리에 곡이 없습니다"
+            },
         )
+      }
+    } else {
+      itemsIndexed(list, key = { _, t -> t.id }) { idx, track ->
+        val subtitleOverride =
+          when (state.sortOrder) {
+            SortOrder.ALBUM -> "${track.album} · ${track.artist}"
+            SortOrder.DATE_ADDED ->
+              "${track.artist} · ${formatTrackDateAdded(LibrarySorter.effectiveDateAdded(track), isEn)}"
+            else -> null
+          }
+        if (state.isMultiSelectMode) {
+          val checked = track.id in state.selectedTrackIds
+          Row(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .clickable { onToggleTrackSelect(track.id) }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+              contentDescription = null,
+              tint = if (checked) skin.accent else TextSecondary,
+            )
+            Spacer(Modifier.width(12.dp))
+            SquircleArtwork(track = track, size = 46.dp, cornerRadius = 11.dp)
+            Spacer(Modifier.width(12.dp))
+            Column {
+              Text(track.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+              Text(
+                text = subtitleOverride ?: track.artist,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary,
+              )
+            }
+          }
+        } else {
+          TrackListRow(
+            track = track,
+            isActive = state.playback.currentTrack?.id == track.id,
+            showPlayCount = state.sortOrder == SortOrder.MOST_PLAYED,
+            subtitleOverride = subtitleOverride,
+            onClick = { onPlayTracks(list, idx, false) },
+            onFavoriteClick = { onToggleFavorite(track.id) },
+            onMoreClick = { onMoreClick(track) },
+            modifier = Modifier.padding(horizontal = 8.dp),
+          )
+        }
       }
     }
   }
@@ -854,24 +1168,279 @@ private fun PlaylistsContent(
   state: MacAmpUiState,
   isEn: Boolean,
   onCreateClick: () -> Unit,
+  onCreateSmartClick: () -> Unit,
+  onAutoGenerateSmartPlaylists: () -> Unit,
+  onOpenSmartPlaylist: (SmartPlaylistItem) -> Unit,
+  onPlaySmartPlaylist: (SmartPlaylistItem) -> Unit,
+  onDeleteSmartPlaylist: (String) -> Unit,
   onOpenPlaylist: (PlaylistItem) -> Unit,
   onDeletePlaylist: (Long) -> Unit,
 ) {
+  val skin = LocalMacAmpSkin.current
+  val q = state.searchQuery.trim().lowercase()
+  val visibleSmartPlaylists =
+    remember(state.smartPlaylists, q) {
+      if (q.isEmpty()) state.smartPlaylists
+      else state.smartPlaylists.filter { smart ->
+        smart.titleEn.lowercase().contains(q) ||
+          smart.titleKo.lowercase().contains(q) ||
+          smart.subtitleEn.lowercase().contains(q) ||
+          smart.subtitleKo.lowercase().contains(q) ||
+          smart.tracks.any {
+            it.title.lowercase().contains(q) ||
+              it.artist.lowercase().contains(q) ||
+              it.album.lowercase().contains(q)
+          }
+      }
+    }
+  val visiblePlaylists =
+    remember(state.playlists, q) {
+      if (q.isEmpty()) state.playlists
+      else state.playlists.filter { it.name.lowercase().contains(q) }
+    }
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
+    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    item {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.AutoAwesome,
+            contentDescription = null,
+            tint = skin.accent,
+            modifier = Modifier.size(20.dp),
+          )
+          Spacer(Modifier.width(8.dp))
+          Text(
+            text = if (isEn) "Smart Playlists" else "스마트 재생목록",
+            style = MaterialTheme.typography.titleLarge,
+            color = TextPrimary,
+            modifier = Modifier.weight(1f),
+          )
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            modifier =
+              Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .clip(SquircleShapeMedium)
+                .background(skin.accent.copy(alpha = 0.22f))
+                .border(0.8.dp, skin.accent.copy(alpha = 0.6f), SquircleShapeMedium)
+                .clickable(onClick = onAutoGenerateSmartPlaylists)
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .testTag("auto_generate_smart_playlists_button"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AutoAwesome,
+              contentDescription = null,
+              tint = Color.White,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+              text = if (isEn) "Auto-Generate" else "자동 생성",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.SemiBold,
+              color = Color.White,
+              maxLines = 1,
+            )
+          }
+
+          Row(
+            modifier =
+              Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .clip(SquircleShapeMedium)
+                .background(Color.White.copy(alpha = 0.08f))
+                .border(0.8.dp, Color.White.copy(alpha = 0.16f), SquircleShapeMedium)
+                .clickable(onClick = onCreateSmartClick)
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .testTag("create_smart_playlist_button"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Add,
+              contentDescription = null,
+              tint = skin.accent,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+              text = if (isEn) "Smart Rule" else "스마트 규칙",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.SemiBold,
+              color = TextPrimary,
+              maxLines = 1,
+            )
+          }
+        }
+      }
+    }
+
+    items(visibleSmartPlaylists, key = { it.id }) { smart ->
+      val ruleIcon =
+        when (smart.ruleType) {
+          SmartPlaylistRuleType.MOST_PLAYED -> Icons.Rounded.Whatshot
+          SmartPlaylistRuleType.RECENTLY_ADDED -> Icons.Rounded.FiberNew
+          SmartPlaylistRuleType.PLAY_FREQUENCY -> Icons.AutoMirrored.Rounded.TrendingUp
+          SmartPlaylistRuleType.ARTIST_POPULARITY -> Icons.Rounded.Star
+          SmartPlaylistRuleType.GENRE -> Icons.Rounded.MusicNote
+        }
+      val ruleBadgeLabel = if (isEn) smart.ruleType.labelEn else smart.ruleType.labelKo
+      val title = if (isEn) smart.titleEn else smart.titleKo
+      val subtitle = if (isEn) smart.subtitleEn else smart.subtitleKo
+
+      Row(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .clip(SquircleShapeLarge)
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(0.8.dp, skin.accent.copy(alpha = 0.28f), SquircleShapeLarge)
+            .clickable { onOpenSmartPlaylist(smart) }
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .testTag("smart_playlist_card_${smart.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        if (smart.tracks.isNotEmpty()) {
+          Box(modifier = Modifier.size(52.dp)) {
+            SquircleArtwork(track = smart.tracks.firstOrNull(), size = 52.dp, cornerRadius = 14.dp)
+            Box(
+              modifier =
+                Modifier
+                  .align(Alignment.BottomEnd)
+                  .size(20.dp)
+                  .clip(CircleShape)
+                  .background(skin.accent),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                imageVector = ruleIcon,
+                contentDescription = ruleBadgeLabel,
+                tint = Color.White,
+                modifier = Modifier.size(12.dp),
+              )
+            }
+          }
+        } else {
+          Box(
+            modifier =
+              Modifier
+                .size(52.dp)
+                .clip(SquircleShapeMedium)
+                .background(skin.accent.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = ruleIcon,
+              contentDescription = ruleBadgeLabel,
+              tint = skin.accent,
+              modifier = Modifier.size(26.dp),
+            )
+          }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(
+              text = title,
+              style = MaterialTheme.typography.titleMedium,
+              color = TextPrimary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false),
+            )
+            Box(
+              modifier =
+                Modifier
+                  .clip(CircleShape)
+                  .background(skin.accent.copy(alpha = 0.22f))
+                  .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+              Text(
+                text = ruleBadgeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                maxLines = 1,
+              )
+            }
+          }
+          Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        if (smart.tracks.isNotEmpty()) {
+          IconButton(
+            onClick = { onPlaySmartPlaylist(smart) },
+            modifier =
+              Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("play_smart_${smart.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.PlayArrow,
+              contentDescription = if (isEn) "Play $title" else "$title 재생",
+              tint = skin.accent,
+            )
+          }
+        }
+        IconButton(
+          onClick = { onDeleteSmartPlaylist(smart.id) },
+          modifier =
+            Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("delete_smart_${smart.id}"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.DeleteOutline,
+            contentDescription = if (isEn) "Delete $title" else "$title 삭제",
+            tint = TextSecondary,
+          )
+        }
+      }
+    }
+
+    item {
+      Spacer(Modifier.height(4.dp))
+      Text(
+        text = if (isEn) "My Playlists" else "내 재생목록",
+        style = MaterialTheme.typography.titleLarge,
+        color = TextPrimary,
+      )
+    }
+
     item {
       Row(
         modifier =
           Modifier
             .fillMaxWidth()
             .clip(SquircleShapeLarge)
-            .background(LocalMacAmpSkin.current.accent.copy(alpha = 0.2f))
-            .border(0.8.dp, LocalMacAmpSkin.current.accent.copy(alpha = 0.5f), SquircleShapeLarge)
+            .background(skin.accent.copy(alpha = 0.2f))
+            .border(0.8.dp, skin.accent.copy(alpha = 0.5f), SquircleShapeLarge)
             .clickable(onClick = onCreateClick)
-            .padding(16.dp),
+            .padding(16.dp)
+            .testTag("create_manual_playlist_button"),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White)
@@ -883,7 +1452,7 @@ private fun PlaylistsContent(
         )
       }
     }
-    items(state.playlists, key = { it.id }) { pl ->
+    items(visiblePlaylists, key = { it.id }) { pl ->
       val firstTrack = pl.trackIds.firstOrNull()?.let { id -> state.tracks.firstOrNull { it.id == id } }
       Row(
         modifier =
@@ -922,7 +1491,23 @@ private fun FoldersVaultContent(
   onPickAudioFiles: () -> Unit,
   onOpenFolder: (String, List<TrackItem>) -> Unit,
 ) {
-  val grouped = state.tracks.groupBy { it.folderName }.entries.toList()
+  val q = state.searchQuery.trim().lowercase()
+  val grouped =
+    remember(state.tracks, q) {
+      state.tracks
+        .groupBy { it.folderName }
+        .entries
+        .filter { (folder, list) ->
+          q.isEmpty() ||
+            folder.lowercase().contains(q) ||
+            list.any {
+              it.title.lowercase().contains(q) ||
+                it.artist.lowercase().contains(q) ||
+                it.album.lowercase().contains(q)
+            }
+        }
+        .sortedBy { it.key.lowercase() }
+    }
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
@@ -1002,6 +1587,8 @@ private fun FoldersVaultContent(
 private fun GroupedGridContent(
   items: List<Map.Entry<String, List<TrackItem>>>,
   icon: androidx.compose.ui.graphics.vector.ImageVector,
+  isEn: Boolean,
+  searchQuery: String,
   onOpenGroup: (String, List<TrackItem>) -> Unit,
 ) {
   LazyColumn(
@@ -1009,26 +1596,350 @@ private fun GroupedGridContent(
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
     verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    items(items, key = { it.key }) { (name, tracks) ->
-      Row(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .clip(SquircleShapeLarge)
-            .background(Color.White.copy(alpha = 0.06f))
-            .clickable { onOpenGroup(name, tracks) }
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        SquircleArtwork(track = tracks.firstOrNull(), size = 52.dp, cornerRadius = 13.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-          Text(name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-          Text("${tracks.size}곡", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+    if (items.isEmpty()) {
+      item {
+        SearchEmptyStateCard(
+          message =
+            if (searchQuery.isNotBlank()) {
+              if (isEn) "No matching results for \"${searchQuery.trim()}\""
+              else "\"${searchQuery.trim()}\"에 일치하는 항목이 없습니다"
+            } else {
+              if (isEn) "Nothing here yet" else "표시할 항목이 없습니다"
+            },
+        )
+      }
+    } else {
+      items(items, key = { it.key }) { (name, tracks) ->
+        Row(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .clip(SquircleShapeLarge)
+              .background(Color.White.copy(alpha = 0.06f))
+              .clickable { onOpenGroup(name, tracks) }
+              .padding(12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          SquircleArtwork(track = tracks.firstOrNull(), size = 52.dp, cornerRadius = 13.dp)
+          Spacer(Modifier.width(12.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (isEn) "${tracks.size} songs" else "${tracks.size}곡", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+          }
+          Icon(icon, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
         }
-        Icon(icon, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
       }
     }
+  }
+}
+
+@Composable
+private fun LibrarySearchBar(
+  query: String,
+  isEn: Boolean,
+  accent: Color,
+  focusRequester: FocusRequester,
+  showFiltersActive: Boolean,
+  onFocusChanged: (Boolean) -> Unit,
+  onQueryChange: (String) -> Unit,
+  onClearQuery: () -> Unit,
+  onToggleFilters: () -> Unit,
+  onSearchSubmit: () -> Unit,
+) {
+  OutlinedTextField(
+    value = query,
+    onValueChange = onQueryChange,
+    placeholder = {
+      Text(
+        text = if (isEn) "Search tracks, albums, or artists..." else "노래, 앨범, 아티스트 검색...",
+        style = MaterialTheme.typography.bodyMedium,
+        color = TextSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    },
+    leadingIcon = {
+      Icon(
+        imageVector = Icons.Rounded.Search,
+        contentDescription = if (isEn) "Search library" else "라이브러리 검색",
+        tint = if (query.isNotEmpty()) accent else TextSecondary,
+      )
+    },
+    trailingIcon = {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        if (query.isNotEmpty()) {
+          IconButton(
+            onClick = onClearQuery,
+            modifier =
+              Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("library_search_clear_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Close,
+              contentDescription = if (isEn) "Clear search" else "검색어 지우기",
+              tint = TextPrimary,
+            )
+          }
+        }
+        IconButton(
+          onClick = onToggleFilters,
+          modifier =
+            Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("library_search_filter_toggle"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Tune,
+            contentDescription = if (isEn) "Filter search scope" else "검색 필터 범위",
+            tint = if (showFiltersActive) accent else TextSecondary,
+          )
+        }
+      }
+    },
+    singleLine = true,
+    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+    keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+    shape = RoundedCornerShape(16.dp),
+    colors =
+      OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = Color.White.copy(alpha = 0.11f),
+        unfocusedContainerColor = Color.White.copy(alpha = 0.07f),
+        focusedBorderColor = accent,
+        unfocusedBorderColor = Color.White.copy(alpha = 0.14f),
+        focusedTextColor = TextPrimary,
+        unfocusedTextColor = TextPrimary,
+        cursorColor = accent,
+      ),
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 4.dp)
+        .focusRequester(focusRequester)
+        .onFocusChanged { onFocusChanged(it.isFocused) }
+        .testTag("library_search_input"),
+  )
+}
+
+@Composable
+private fun LibrarySearchResultsContent(
+  query: String,
+  scope: SearchFilterScope,
+  results: LibrarySearchResults,
+  activeTrackId: String?,
+  isEn: Boolean,
+  onPlayTracks: (List<TrackItem>, Int, Boolean) -> Unit,
+  onToggleFavorite: (String) -> Unit,
+  onMoreClick: (TrackItem) -> Unit,
+  onOpenCollection: (title: String, tracks: List<TrackItem>, showPlayCounts: Boolean) -> Unit,
+  onClearSearch: () -> Unit,
+) {
+  val skin = LocalMacAmpSkin.current
+  LazyColumn(
+    modifier = Modifier.fillMaxSize().testTag("library_search_results_list"),
+    contentPadding = PaddingValues(bottom = 24.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    item {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text =
+            if (isEn) "${results.totalCount} results (${scope.labelEn}) for \"${query.trim()}\""
+            else "\"${query.trim()}\" ${scope.labelKo} 검색 결과 ${results.totalCount}건",
+          style = MaterialTheme.typography.bodyMedium,
+          color = TextSecondary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        TextButton(
+          onClick = onClearSearch,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("library_search_reset_button"),
+        ) {
+          Text(if (isEn) "Clear" else "초기화", color = skin.accent)
+        }
+      }
+    }
+
+    if (results.isEmpty) {
+      item {
+        SearchEmptyStateCard(
+          message =
+            if (isEn) "No matching tracks, albums, or artists for \"${query.trim()}\""
+            else "\"${query.trim()}\"에 일치하는 노래, 앨범 또는 아티스트가 없습니다",
+          modifier = Modifier.padding(horizontal = 16.dp),
+        )
+      }
+    }
+
+    if (results.artists.isNotEmpty()) {
+      item {
+        Text(
+          text = if (isEn) "Artists (${results.artists.size})" else "아티스트 (${results.artists.size})",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = TextPrimary,
+          modifier = Modifier.padding(horizontal = 16.dp),
+        )
+      }
+      item {
+        LazyRow(
+          contentPadding = PaddingValues(horizontal = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          items(results.artists, key = { "artist_${it.key}" }) { (artistName, artistTracks) ->
+            Row(
+              modifier =
+                Modifier
+                  .width(220.dp)
+                  .clip(SquircleShapeMedium)
+                  .background(Color.White.copy(alpha = 0.08f))
+                  .border(0.8.dp, Color.White.copy(alpha = 0.14f), SquircleShapeMedium)
+                  .clickable {
+                    onOpenCollection(
+                      artistName,
+                      artistTracks.sortedWith(compareBy<TrackItem> { it.album.lowercase() }.thenBy { it.title.lowercase() }),
+                      false,
+                    )
+                  }
+                  .padding(10.dp)
+                  .testTag("search_artist_result_$artistName"),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              SquircleArtwork(track = artistTracks.firstOrNull(), size = 46.dp, cornerRadius = 23.dp)
+              Spacer(Modifier.width(10.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = artistName,
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = TextPrimary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = if (isEn) "${artistTracks.size} songs" else "${artistTracks.size}곡",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextSecondary,
+                )
+              }
+              Icon(Icons.Rounded.Person, contentDescription = null, tint = skin.accent, modifier = Modifier.size(18.dp))
+            }
+          }
+        }
+      }
+    }
+
+    if (results.albums.isNotEmpty()) {
+      item {
+        Text(
+          text = if (isEn) "Albums (${results.albums.size})" else "앨범 (${results.albums.size})",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = TextPrimary,
+          modifier = Modifier.padding(horizontal = 16.dp),
+        )
+      }
+      item {
+        LazyRow(
+          contentPadding = PaddingValues(horizontal = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          items(results.albums, key = { "album_${it.key}" }) { (albumName, albumTracks) ->
+            Column(
+              modifier =
+                Modifier
+                  .width(136.dp)
+                  .clip(SquircleShapeMedium)
+                  .background(Color.White.copy(alpha = 0.06f))
+                  .border(0.8.dp, Color.White.copy(alpha = 0.12f), SquircleShapeMedium)
+                  .clickable {
+                    onOpenCollection(albumName, albumTracks.sortedBy { it.title.lowercase() }, false)
+                  }
+                  .padding(8.dp)
+                  .testTag("search_album_result_$albumName"),
+            ) {
+              SquircleArtwork(track = albumTracks.firstOrNull(), size = 120.dp, cornerRadius = 14.dp)
+              Spacer(Modifier.height(6.dp))
+              Text(
+                text = albumName,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = albumTracks.firstOrNull()?.artist ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    if (results.tracks.isNotEmpty()) {
+      item {
+        Text(
+          text = if (isEn) "Tracks (${results.tracks.size})" else "노래 (${results.tracks.size})",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = TextPrimary,
+          modifier = Modifier.padding(horizontal = 16.dp),
+        )
+      }
+      itemsIndexed(results.tracks, key = { _, t -> "search_track_${t.id}" }) { idx, track ->
+        TrackListRow(
+          track = track,
+          isActive = activeTrackId == track.id,
+          showPlayCount = false,
+          subtitleOverride = "${track.artist} · ${track.album}",
+          onClick = { onPlayTracks(results.tracks, idx, false) },
+          onFavoriteClick = { onToggleFavorite(track.id) },
+          onMoreClick = { onMoreClick(track) },
+          modifier = Modifier.padding(horizontal = 8.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun SearchEmptyStateCard(
+  message: String,
+  modifier: Modifier = Modifier,
+) {
+  Column(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .clip(SquircleShapeLarge)
+        .background(Color.White.copy(alpha = 0.06f))
+        .border(0.8.dp, Color.White.copy(alpha = 0.12f), SquircleShapeLarge)
+        .padding(horizontal = 20.dp, vertical = 28.dp)
+        .testTag("library_search_empty_state"),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Icon(
+      imageVector = Icons.Rounded.Search,
+      contentDescription = null,
+      tint = TextSecondary,
+      modifier = Modifier.size(32.dp),
+    )
+    Text(
+      text = message,
+      style = MaterialTheme.typography.bodyMedium,
+      color = TextSecondary,
+    )
   }
 }
 
@@ -1171,5 +2082,242 @@ private fun CreatePlaylistDialog(
       }
     },
     dismissButton = { TextButton(onClick = onDismiss) { Text(if (isEn) "Cancel" else "취소") } },
+  )
+}
+
+@Composable
+private fun CreateSmartPlaylistDialog(
+  availableGenres: List<String>,
+  isEn: Boolean,
+  onDismiss: () -> Unit,
+  onCreate: (title: String, ruleType: SmartPlaylistRuleType, filterValue: String?, minPlayCount: Int, maxTracks: Int) -> Unit,
+) {
+  val skin = LocalMacAmpSkin.current
+  var ruleType by remember { mutableStateOf(SmartPlaylistRuleType.GENRE) }
+  var title by remember { mutableStateOf("") }
+  var genreInput by remember { mutableStateOf(availableGenres.firstOrNull() ?: "Synthwave") }
+  var minPlays by remember { mutableIntStateOf(100) }
+  var maxTracks by remember { mutableIntStateOf(20) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(if (isEn) "New Smart Playlist" else "새 스마트 재생목록") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+          text = if (isEn) "Auto-Generation Rule" else "자동 생성 기준",
+          style = MaterialTheme.typography.labelLarge,
+          color = TextSecondary,
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          SmartPlaylistRuleType.entries.forEach { candidate ->
+            val selected = ruleType == candidate
+            Box(
+              modifier =
+                Modifier
+                  .heightIn(min = 48.dp)
+                  .clip(CircleShape)
+                  .background(
+                    if (selected) skin.accent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f),
+                  )
+                  .border(
+                    width = 0.8.dp,
+                    color = if (selected) skin.accent else Color.White.copy(alpha = 0.16f),
+                    shape = CircleShape,
+                  )
+                  .clickable { ruleType = candidate }
+                  .padding(horizontal = 14.dp, vertical = 12.dp)
+                  .testTag("smart_rule_${candidate.name.lowercase()}"),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = if (isEn) candidate.labelEn else candidate.labelKo,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (selected) Color.White else TextSecondary,
+              )
+            }
+          }
+        }
+
+        OutlinedTextField(
+          value = title,
+          onValueChange = { title = it },
+          label = { Text(if (isEn) "Playlist Title (optional)" else "재생목록 이름 (선택)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("smart_playlist_title_input"),
+        )
+
+        when (ruleType) {
+          SmartPlaylistRuleType.GENRE -> {
+            if (availableGenres.isNotEmpty()) {
+              Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                availableGenres.forEach { genre ->
+                  val selected = genreInput.equals(genre, ignoreCase = true)
+                  Box(
+                    modifier =
+                      Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
+                        .background(
+                          if (selected) skin.accent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f),
+                        )
+                        .border(
+                          width = 0.8.dp,
+                          color = if (selected) skin.accent else Color.White.copy(alpha = 0.16f),
+                          shape = CircleShape,
+                        )
+                        .clickable { genreInput = genre }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Text(
+                      text = genre,
+                      style = MaterialTheme.typography.labelMedium,
+                      color = if (selected) Color.White else TextSecondary,
+                    )
+                  }
+                }
+              }
+            }
+            OutlinedTextField(
+              value = genreInput,
+              onValueChange = { genreInput = it },
+              label = { Text(if (isEn) "Genre" else "장르") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("smart_playlist_genre_input"),
+            )
+          }
+          SmartPlaylistRuleType.PLAY_FREQUENCY -> {
+            Text(
+              text = if (isEn) "Minimum Play Count" else "최소 재생 횟수",
+              style = MaterialTheme.typography.labelLarge,
+              color = TextSecondary,
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              listOf(0, 10, 100, 200, 400).forEach { threshold ->
+                val selected = minPlays == threshold
+                Box(
+                  modifier =
+                    Modifier
+                      .heightIn(min = 48.dp)
+                      .clip(CircleShape)
+                      .background(
+                        if (selected) skin.accent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f),
+                      )
+                      .border(
+                        width = 0.8.dp,
+                        color = if (selected) skin.accent else Color.White.copy(alpha = 0.16f),
+                        shape = CircleShape,
+                      )
+                      .clickable { minPlays = threshold }
+                      .padding(horizontal = 12.dp, vertical = 8.dp),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Text(
+                    text = if (threshold == 0) (if (isEn) "Any" else "전체") else "≥ $threshold",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) Color.White else TextSecondary,
+                  )
+                }
+              }
+            }
+          }
+          SmartPlaylistRuleType.MOST_PLAYED -> {
+            Text(
+              text =
+                if (isEn) "Automatically ranks played tracks by play count and last played timestamp in Room."
+                else "Room 데이터베이스의 재생 횟수와 최근 재생 기록으로 최다 재생 목록을 자동 생성합니다.",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+          SmartPlaylistRuleType.RECENTLY_ADDED -> {
+            Text(
+              text =
+                if (isEn) "Automatically gathers the newest tracks in Room sorted by dateAdded timestamp."
+                else "Room 데이터베이스의 추가 일시(dateAdded) 메타데이터 기준으로 최신 곡을 자동 수집합니다.",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+          SmartPlaylistRuleType.ARTIST_POPULARITY -> {
+            Text(
+              text =
+                if (isEn) "Automatically ranks tracks by total artist plays in Room."
+                else "Room 데이터베이스의 아티스트 누적 재생수를 기준으로 자동 정렬됩니다.",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+        }
+
+        Text(
+          text = if (isEn) "Track Limit" else "최대 트랙 수",
+          style = MaterialTheme.typography.labelLarge,
+          color = TextSecondary,
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          listOf(10, 20, 30, 50).forEach { limit ->
+            val selected = maxTracks == limit
+            Box(
+              modifier =
+                Modifier
+                  .heightIn(min = 48.dp)
+                  .clip(CircleShape)
+                  .background(
+                    if (selected) skin.accent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f),
+                  )
+                  .border(
+                    width = 0.8.dp,
+                    color = if (selected) skin.accent else Color.White.copy(alpha = 0.16f),
+                    shape = CircleShape,
+                  )
+                  .clickable { maxTracks = limit }
+                  .padding(horizontal = 12.dp, vertical = 8.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = if (isEn) "$limit tracks" else "${limit}곡",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) Color.White else TextSecondary,
+              )
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(
+        onClick = {
+          onCreate(
+            title,
+            ruleType,
+            if (ruleType == SmartPlaylistRuleType.GENRE) genreInput else null,
+            if (ruleType == SmartPlaylistRuleType.PLAY_FREQUENCY) minPlays else 0,
+            maxTracks,
+          )
+        },
+        modifier = Modifier.testTag("confirm_smart_playlist_button"),
+      ) {
+        Text(if (isEn) "Create" else "생성")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text(if (isEn) "Cancel" else "취소")
+      }
+    },
   )
 }

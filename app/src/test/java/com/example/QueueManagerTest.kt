@@ -2,8 +2,10 @@ package com.example
 
 import com.example.model.TrackItem
 import com.example.playback.QueueManager
+import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueueManagerTest {
@@ -75,5 +77,36 @@ class QueueManagerTest {
     val withEnd = QueueManager.appendToEnd(withNext.entries, withNext.currentIndex, track("X"))
     assertEquals(listOf("A", "B", "B", "X"), withEnd.tracks.map { it.id })
     assertEquals(1, withEnd.currentIndex)
+  }
+
+  @Test
+  fun shuffleQueue_keepsCurrentTrackFirstRandomizesRest_andRestoreRecoversOriginalOrder() {
+    val initial =
+      QueueManager.createQueue(
+        listOf(track("A"), track("B"), track("C"), track("D"), track("E")),
+        startIndex = 2,
+      )
+    val originalOrder = initial.entries
+
+    val shuffled = QueueManager.shuffleQueue(initial.entries, initial.currentIndex, Random(42))
+    assertEquals(0, shuffled.currentIndex)
+    assertEquals("C", shuffled.currentEntry?.track?.id)
+    assertEquals(setOf("A", "B", "C", "D", "E"), shuffled.tracks.map { it.id }.toSet())
+    assertNotEquals(listOf("C", "A", "B", "D", "E"), shuffled.tracks.map { it.id })
+
+    // Simulate user advancing to another track ("E") while shuffled, and adding a new track ("Z")
+    val advancedIdx = shuffled.tracks.indexOfFirst { it.id == "E" }
+    val withAppended = QueueManager.appendToEnd(shuffled.entries, advancedIdx, track("Z"))
+
+    val restored =
+      QueueManager.restoreUnshuffledQueue(
+        currentEntries = withAppended.entries,
+        currentIndex = withAppended.currentIndex,
+        originalOrder = originalOrder,
+      )
+    assertEquals(listOf("A", "B", "C", "D", "E", "Z"), restored.tracks.map { it.id })
+    assertEquals(4, restored.currentIndex)
+    assertEquals("E", restored.currentEntry?.track?.id)
+    assertTrue(restored.upcomingEntries.map { it.track.id } == listOf("Z"))
   }
 }

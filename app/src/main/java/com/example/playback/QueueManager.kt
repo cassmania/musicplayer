@@ -2,6 +2,7 @@ package com.example.playback
 
 import com.example.model.TrackItem
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 data class QueueEntry(
   val instanceId: Long,
@@ -137,4 +138,68 @@ object QueueManager {
       val latest = tracksById[entry.track.id]
       if (latest != null && latest != entry.track) entry.copy(track = latest) else entry
     }
+
+  fun shuffleQueue(
+    entries: List<QueueEntry>,
+    currentIndex: Int,
+    random: Random = Random.Default,
+  ): QueueState {
+    if (entries.size <= 1 || currentIndex !in entries.indices) {
+      return QueueState(entries, currentIndex.coerceIn(0, entries.lastIndex.coerceAtLeast(0)))
+    }
+    val current = entries[currentIndex]
+    val others = entries.filterIndexed { index, _ -> index != currentIndex }
+    val shuffledOthers =
+      if (others.size <= 1) {
+        others
+      } else {
+        var candidate = others.shuffled(random)
+        if (candidate.map { it.instanceId } == others.map { it.instanceId }) {
+          candidate = candidate.drop(1) + candidate.first()
+        }
+        candidate
+      }
+    return QueueState(
+      entries = listOf(current) + shuffledOthers,
+      currentIndex = 0,
+    )
+  }
+
+  fun restoreUnshuffledQueue(
+    currentEntries: List<QueueEntry>,
+    currentIndex: Int,
+    originalOrder: List<QueueEntry>,
+  ): QueueState {
+    if (currentEntries.isEmpty()) return QueueState(emptyList(), 0)
+    val safeCurrent = currentEntries.getOrNull(currentIndex)
+    if (originalOrder.isEmpty()) {
+      return QueueState(currentEntries, currentIndex.coerceIn(0, currentEntries.lastIndex))
+    }
+
+    val currentByInstance = currentEntries.associateBy { it.instanceId }
+    val restored = mutableListOf<QueueEntry>()
+    val seenIds = mutableSetOf<Long>()
+
+    originalOrder.forEach { orig ->
+      val live = currentByInstance[orig.instanceId]
+      if (live != null && seenIds.add(live.instanceId)) {
+        restored.add(live)
+      }
+    }
+    currentEntries.forEach { entry ->
+      if (seenIds.add(entry.instanceId)) {
+        restored.add(entry)
+      }
+    }
+
+    val restoredIndex =
+      safeCurrent?.let { cur ->
+        restored.indexOfFirst { it.instanceId == cur.instanceId }.takeIf { it >= 0 }
+      } ?: 0
+
+    return QueueState(
+      entries = restored,
+      currentIndex = restoredIndex.coerceIn(0, restored.lastIndex.coerceAtLeast(0)),
+    )
+  }
 }

@@ -37,6 +37,22 @@ enum class RepeatMode {
   ONE,
 }
 
+enum class GlassBlurIntensity(
+  val labelKo: String,
+  val labelEn: String,
+  val blurRadiusDp: Float,
+  val surfaceAlpha: Float,
+  val elevatedAlpha: Float,
+  val borderAlpha: Float,
+  val sheetAlpha: Float,
+  val backdropGlowAlpha: Float,
+) {
+  CLEAR("투명", "Clear", blurRadiusDp = 0f, surfaceAlpha = 0.04f, elevatedAlpha = 0.07f, borderAlpha = 0.10f, sheetAlpha = 0.97f, backdropGlowAlpha = 0.12f),
+  SUBTLE("은은함", "Subtle", blurRadiusDp = 8f, surfaceAlpha = 0.07f, elevatedAlpha = 0.12f, borderAlpha = 0.15f, sheetAlpha = 0.93f, backdropGlowAlpha = 0.22f),
+  FROSTED("프로스티드", "Frosted", blurRadiusDp = 18f, surfaceAlpha = 0.11f, elevatedAlpha = 0.18f, borderAlpha = 0.22f, sheetAlpha = 0.88f, backdropGlowAlpha = 0.34f),
+  DEEP("딥 블러", "Deep Blur", blurRadiusDp = 30f, surfaceAlpha = 0.16f, elevatedAlpha = 0.25f, borderAlpha = 0.30f, sheetAlpha = 0.80f, backdropGlowAlpha = 0.46f),
+}
+
 enum class ReverbPreset(val index: Int, val labelKo: String, val labelEn: String) {
   NONE(0, "없음", "None"),
   SMALL_ROOM(1, "작은 방", "Small Room"),
@@ -53,6 +69,7 @@ data class TrackItem(
   val artist: String,
   val album: String,
   val folderName: String,
+  val genre: String = "Unknown",
   val uriString: String,
   val durationMs: Long,
   val playCount: Int = 0,
@@ -63,6 +80,25 @@ data class TrackItem(
   val artworkUri: String? = null,
 )
 
+enum class SearchFilterScope(val labelKo: String, val labelEn: String) {
+  ALL("전체", "All"),
+  TRACKS("노래", "Tracks"),
+  ALBUMS("앨범", "Albums"),
+  ARTISTS("아티스트", "Artists"),
+}
+
+data class LibrarySearchResults(
+  val tracks: List<TrackItem> = emptyList(),
+  val albums: List<Map.Entry<String, List<TrackItem>>> = emptyList(),
+  val artists: List<Map.Entry<String, List<TrackItem>>> = emptyList(),
+) {
+  val totalCount: Int
+    get() = tracks.size + albums.size + artists.size
+
+  val isEmpty: Boolean
+    get() = tracks.isEmpty() && albums.isEmpty() && artists.isEmpty()
+}
+
 object LibrarySorter {
   fun effectiveDateAdded(track: TrackItem): Long =
     if (track.dateAdded > 0L) track.dateAdded else track.lastPlayedAt
@@ -72,15 +108,40 @@ object LibrarySorter {
     query: String,
     sortOrder: SortOrder,
     ascending: Boolean,
+  ): List<TrackItem> =
+    sortAndFilter(
+      tracks = tracks,
+      query = query,
+      scope = SearchFilterScope.ALL,
+      sortOrder = sortOrder,
+      ascending = ascending,
+    )
+
+  fun sortAndFilter(
+    tracks: List<TrackItem>,
+    query: String,
+    scope: SearchFilterScope,
+    sortOrder: SortOrder,
+    ascending: Boolean,
   ): List<TrackItem> {
     val q = query.trim().lowercase()
     val filtered =
       if (q.isEmpty()) tracks
-      else tracks.filter {
-        it.title.lowercase().contains(q) ||
-          it.artist.lowercase().contains(q) ||
-          it.album.lowercase().contains(q) ||
-          it.folderName.lowercase().contains(q)
+      else tracks.filter { track ->
+        when (scope) {
+          SearchFilterScope.ALL ->
+            track.title.lowercase().contains(q) ||
+              track.artist.lowercase().contains(q) ||
+              track.album.lowercase().contains(q) ||
+              track.folderName.lowercase().contains(q) ||
+              track.genre.lowercase().contains(q)
+          SearchFilterScope.TRACKS ->
+            track.title.lowercase().contains(q)
+          SearchFilterScope.ALBUMS ->
+            track.album.lowercase().contains(q)
+          SearchFilterScope.ARTISTS ->
+            track.artist.lowercase().contains(q)
+        }
       }
 
     val comparator: Comparator<TrackItem> =
@@ -116,6 +177,82 @@ object LibrarySorter {
     return filtered.sortedWith(comparator)
   }
 
+  fun filterAlbums(tracks: List<TrackItem>, query: String): List<Map.Entry<String, List<TrackItem>>> {
+    val q = query.trim().lowercase()
+    return tracks
+      .groupBy { it.album }
+      .entries
+      .filter { (album, list) ->
+        q.isEmpty() ||
+          album.lowercase().contains(q) ||
+          list.any { it.artist.lowercase().contains(q) }
+      }
+      .sortedBy { it.key.lowercase() }
+  }
+
+  fun filterArtists(tracks: List<TrackItem>, query: String): List<Map.Entry<String, List<TrackItem>>> {
+    val q = query.trim().lowercase()
+    return tracks
+      .groupBy { it.artist }
+      .entries
+      .filter { (artist, _) ->
+        q.isEmpty() || artist.lowercase().contains(q)
+      }
+      .sortedBy { it.key.lowercase() }
+  }
+
+  fun searchGrouped(
+    tracks: List<TrackItem>,
+    query: String,
+    scope: SearchFilterScope,
+    sortOrder: SortOrder = SortOrder.TITLE,
+    ascending: Boolean = true,
+  ): LibrarySearchResults {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return LibrarySearchResults()
+
+    val matchingTracks =
+      if (scope == SearchFilterScope.ALL || scope == SearchFilterScope.TRACKS) {
+        sortAndFilter(
+          tracks = tracks,
+          query = q,
+          scope = scope,
+          sortOrder = sortOrder,
+          ascending = ascending,
+        )
+      } else {
+        emptyList()
+      }
+
+    val matchingAlbums =
+      if (scope == SearchFilterScope.ALL || scope == SearchFilterScope.ALBUMS) {
+        tracks
+          .groupBy { it.album }
+          .entries
+          .filter { (album, _) -> album.lowercase().contains(q) }
+          .sortedBy { it.key.lowercase() }
+      } else {
+        emptyList()
+      }
+
+    val matchingArtists =
+      if (scope == SearchFilterScope.ALL || scope == SearchFilterScope.ARTISTS) {
+        tracks
+          .groupBy { it.artist }
+          .entries
+          .filter { (artist, _) -> artist.lowercase().contains(q) }
+          .sortedBy { it.key.lowercase() }
+      } else {
+        emptyList()
+      }
+
+    return LibrarySearchResults(
+      tracks = matchingTracks,
+      albums = matchingAlbums,
+      artists = matchingArtists,
+    )
+  }
+
   private fun <T : Comparable<T>> primaryComparator(
     ascending: Boolean,
     selector: (TrackItem) -> T,
@@ -127,6 +264,28 @@ data class PlaylistItem(
   val id: Long,
   val name: String,
   val trackIds: List<String>,
+)
+
+enum class SmartPlaylistRuleType(val labelKo: String, val labelEn: String) {
+  MOST_PLAYED("최다 재생", "Most Played"),
+  RECENTLY_ADDED("최근 추가", "Recently Added"),
+  PLAY_FREQUENCY("재생 빈도", "Play Frequency"),
+  ARTIST_POPULARITY("아티스트 인기도", "Artist Popularity"),
+  GENRE("장르", "Genre"),
+}
+
+data class SmartPlaylistItem(
+  val id: String,
+  val titleKo: String,
+  val titleEn: String,
+  val ruleType: SmartPlaylistRuleType,
+  val filterValue: String? = null,
+  val minPlayCount: Int = 0,
+  val maxTracks: Int = 25,
+  val isSystemPreset: Boolean = true,
+  val tracks: List<TrackItem> = emptyList(),
+  val subtitleKo: String = "",
+  val subtitleEn: String = "",
 )
 
 data class VideoItem(
@@ -240,6 +399,7 @@ data class OtaBundlePayload(
 
 data class PlayerSettings(
   val activeSkinId: String = "royal_blue",
+  val glassBlurIntensity: GlassBlurIntensity = GlassBlurIntensity.FROSTED,
   val eqEnabled: Boolean = true,
   val activeEqPresetId: String = "electronic",
   val is10BandMode: Boolean = true,
@@ -249,8 +409,9 @@ data class PlayerSettings(
   val virtualizer: Int = 700,
   val concurrentPlayback: Boolean = false,
   val crossfadeEnabled: Boolean = false,
-  val crossfadeDurationSec: Int = 4,
+  val crossfadeDurationMs: Int = 4000,
   val gaplessEnabled: Boolean = true,
+  val shakeToSkipEnabled: Boolean = true,
   val pauseOnDisconnect: Boolean = true,
   val notificationsEnabled: Boolean = true,
   val dockFloatingGlow: Boolean = true,
@@ -260,7 +421,10 @@ data class PlayerSettings(
   val lastBackupTimestamp: String = "백업 기록 없음",
   val installedBundleVersion: String = "2026.11.2",
   val customOtaFeedUrl: String = "",
-)
+) {
+  val crossfadeDurationSec: Int
+    get() = (crossfadeDurationMs / 1000f).toInt().coerceAtLeast(1)
+}
 
 @Serializable
 data class BackupSnapshot(
@@ -281,9 +445,9 @@ data class BackupSnapshot(
 
 object BuiltinCatalog {
   val bands10Labels = listOf("31Hz", "62Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz")
-  val bands5Labels = listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
+  val bands5Labels = listOf("60Hz", "250Hz", "1kHz", "4kHz", "16kHz")
   val bands10Hz = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
-  val bands5Hz = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
+  val bands5Hz = floatArrayOf(60f, 250f, 1000f, 4000f, 16000f)
 
   val defaultSkins: List<SkinThemeModel> =
     listOf(

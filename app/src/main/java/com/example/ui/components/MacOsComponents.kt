@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -88,11 +89,13 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
@@ -111,8 +114,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
+import android.os.SystemClock
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -120,6 +126,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -150,6 +158,8 @@ fun MacOsAmbientBackdrop(
   content: @Composable BoxScope.() -> Unit,
 ) {
   val skin = LocalMacAmpSkin.current
+  val blurMod =
+    if (skin.blurRadiusDp > 0.dp) Modifier.blur(skin.blurRadiusDp) else Modifier
   Box(
     modifier =
       modifier
@@ -159,8 +169,40 @@ fun MacOsAmbientBackdrop(
             colors = listOf(skin.topGradient, skin.bottomGradient, Color(0xFF07080B)),
           ),
         ),
-    content = content,
-  )
+  ) {
+    // Atmospheric glassmorphic ambient orbs modulated by active palette & blur intensity
+    Canvas(modifier = Modifier.fillMaxSize().then(blurMod)) {
+      val topOrbCenter = Offset(x = size.width * 0.18f, y = size.height * 0.14f)
+      drawCircle(
+        brush =
+          Brush.radialGradient(
+            colors = listOf(
+              skin.accent.copy(alpha = skin.backdropGlowAlpha),
+              Color.Transparent,
+            ),
+            center = topOrbCenter,
+            radius = size.maxDimension * 0.45f,
+          ),
+        radius = size.maxDimension * 0.45f,
+        center = topOrbCenter,
+      )
+      val bottomOrbCenter = Offset(x = size.width * 0.86f, y = size.height * 0.78f)
+      drawCircle(
+        brush =
+          Brush.radialGradient(
+            colors = listOf(
+              skin.topGradient.copy(alpha = (skin.backdropGlowAlpha * 1.15f).coerceAtMost(0.75f)),
+              Color.Transparent,
+            ),
+            center = bottomOrbCenter,
+            radius = size.maxDimension * 0.50f,
+          ),
+        radius = size.maxDimension * 0.50f,
+        center = bottomOrbCenter,
+      )
+    }
+    content()
+  }
 }
 
 @Composable
@@ -364,6 +406,8 @@ fun PersistentPlayerBottomSheetContent(
   playback: PlaybackUiState,
   lyricsState: LyricsState,
   crossfadeStatus: CrossfadeStatus = CrossfadeStatus(),
+  crossfadeEnabled: Boolean = false,
+  crossfadeDurationMs: Int = 4000,
   eqEnabled: Boolean,
   language: LanguageMode,
   isExpanded: Boolean,
@@ -380,6 +424,8 @@ fun PersistentPlayerBottomSheetContent(
   onOpenQueue: () -> Unit,
   onOpenSleepTimer: () -> Unit,
   onShareTrack: () -> Unit,
+  onLoadLrcFile: () -> Unit = {},
+  onOpenFullPlayer: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalMacAmpSkin.current
@@ -398,206 +444,43 @@ fun PersistentPlayerBottomSheetContent(
       label = "persistent_sheet_mode",
     ) { expanded ->
       if (!expanded) {
-        var previewRatio by remember { mutableStateOf<Float?>(null) }
-        val displayedPosMs = previewRatio?.let { (it * duration).toLong() } ?: playback.positionMs
-
-        Column(
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .navigationBarsPadding(),
-        ) {
-          PlaybackProgressSlider(
-            positionMs = playback.positionMs,
-            durationMs = duration,
-            accentColor = skin.accent,
-            compact = true,
-            onPreviewRatioChange = { previewRatio = it },
-            onSeek = onSeek,
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp)
-                .testTag("sheet_progress_indicator"),
-          )
-
-          Row(
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onToggleExpand)
-                .padding(start = 14.dp, end = 8.dp, top = 2.dp, bottom = 2.dp)
-                .testTag("persistent_player_bar"),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            SquircleArtwork(track = track, size = 46.dp, cornerRadius = 12.dp)
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = track?.title ?: if (isEn) "No Track Selected" else "재생할 곡을 선택하세요",
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                if (playback.isPlaying) MiniSpectrumBars(color = skin.accent)
-                Text(
-                  text =
-                    if (track != null) "${track.artist} · ${track.album}"
-                    else if (isEn) "MacAmp Library" else "MacAmp 라이브러리",
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = TextSecondary,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
-            }
-            Text(
-              text = "${formatDuration(displayedPosMs)} / ${formatDuration(duration)}",
-              style = MaterialTheme.typography.labelSmall,
-              color = if (previewRatio != null) Color.White else skin.accent,
-              fontWeight = if (previewRatio != null) FontWeight.Bold else FontWeight.Medium,
-              modifier = Modifier.padding(end = 2.dp),
-            )
-            IconButton(
-              onClick = onToggleExpand,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("sheet_expand_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.KeyboardArrowUp,
-                contentDescription = if (isEn) "Expand player" else "플레이어 펼치기",
-                tint = TextSecondary,
-              )
-            }
-          }
-
-          Row(
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            IconToggleButton(
-              checked = playback.shuffleEnabled,
-              onCheckedChange = { onToggleShuffle() },
-              colors =
-                IconButtonDefaults.iconToggleButtonColors(
-                  containerColor = Color.Transparent,
-                  contentColor = TextSecondary,
-                  checkedContainerColor = skin.accent.copy(alpha = 0.22f),
-                  checkedContentColor = skin.accent,
-                ),
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("sheet_bar_shuffle_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Shuffle,
-                contentDescription = if (isEn) "Shuffle" else "셔플",
-                modifier = Modifier.size(20.dp),
-              )
-            }
-
-            IconButton(
-              onClick = onPrevClick,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("sheet_prev_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.SkipPrevious,
-                contentDescription = if (isEn) "Previous track" else "이전 곡",
-                tint = TextPrimary,
-              )
-            }
-
-            FilledIconButton(
-              onClick = onPlayPauseClick,
-              colors =
-                IconButtonDefaults.filledIconButtonColors(
-                  containerColor = skin.accent,
-                  contentColor = Color.White,
-                ),
-              modifier = Modifier.size(44.dp).testTag("sheet_play_pause_button"),
-            ) {
-              Icon(
-                imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (playback.isPlaying) "일시 정지" else "재생",
-              )
-            }
-
-            IconButton(
-              onClick = onNextClick,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("sheet_next_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.SkipNext,
-                contentDescription = if (isEn) "Next track" else "다음 곡",
-                tint = TextPrimary,
-              )
-            }
-
-            val repeatActive = playback.repeatMode != RepeatMode.OFF
-            IconToggleButton(
-              checked = repeatActive,
-              onCheckedChange = { onCycleRepeat() },
-              colors =
-                IconButtonDefaults.iconToggleButtonColors(
-                  containerColor = Color.Transparent,
-                  contentColor = TextSecondary,
-                  checkedContainerColor = skin.accent.copy(alpha = 0.22f),
-                  checkedContentColor = skin.accent,
-                ),
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("sheet_bar_repeat_button"),
-            ) {
-              Icon(
-                imageVector =
-                  if (playback.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne
-                  else Icons.Rounded.Repeat,
-                contentDescription =
-                  when (playback.repeatMode) {
-                    RepeatMode.OFF -> if (isEn) "Repeat off" else "반복 끔"
-                    RepeatMode.ALL -> if (isEn) "Repeat all" else "전체 반복"
-                    RepeatMode.ONE -> if (isEn) "Repeat one" else "한 곡 반복"
-                  },
-                modifier = Modifier.size(20.dp),
-              )
-            }
-
-            IconButton(
-              onClick = onOpenQueue,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("sheet_bar_queue_button"),
-            ) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                contentDescription = if (isEn) "Playback queue" else "재생 대기열",
-                tint = TextPrimary,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-          }
-        }
+        MiniPlayerBar(
+          playback = playback,
+          crossfadeStatus = crossfadeStatus,
+          language = language,
+          onToggleExpand = onToggleExpand,
+          onPlayPauseClick = onPlayPauseClick,
+          onNextClick = onNextClick,
+          onPrevClick = onPrevClick,
+          onSeek = onSeek,
+          onToggleShuffle = onToggleShuffle,
+          onCycleRepeat = onCycleRepeat,
+          onToggleFavorite = onToggleFavorite,
+          onOpenQueue = onOpenQueue,
+        )
       } else {
         val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
         val pagerScope = rememberCoroutineScope()
         var showLyricsSearchDialog by remember { mutableStateOf(false) }
 
-        Column(
+        BlurredArtworkBackdrop(
+          track = track,
+          isPlaying = playback.isPlaying,
+          isSheetContainer = true,
           modifier =
             Modifier
               .fillMaxWidth()
               .fillMaxHeight(0.88f)
-              .background(
-                Brush.verticalGradient(
-                  colors = listOf(skin.topGradient.copy(alpha = 0.96f), skin.bottomGradient, Color(0xFF090B10)),
-                ),
-              )
-              .navigationBarsPadding()
-              .padding(horizontal = 20.dp, vertical = 8.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
+              .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)),
         ) {
+          Column(
+            modifier =
+              Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+          ) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -623,18 +506,33 @@ fun PersistentPlayerBottomSheetContent(
                     crossfadeStatus.isCrossfading ->
                       if (isEn) "CROSSFADING..." else "크로스페이드 전환 중..."
                     pagerState.currentPage == 1 -> if (isEn) "LYRICS" else "가사"
+                    crossfadeEnabled ->
+                      if (isEn) "NOW PLAYING · XFADE ${crossfadeDurationMs}ms"
+                      else "현재 재생 중 · 크로스페이드 ${crossfadeDurationMs}ms"
                     else -> if (isEn) "NOW PLAYING" else "현재 재생 중"
                   },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (crossfadeStatus.isCrossfading) skin.accent else TextSecondary,
-                fontWeight = if (crossfadeStatus.isCrossfading) FontWeight.Bold else FontWeight.Normal,
+                color = if (crossfadeStatus.isCrossfading || crossfadeEnabled) skin.accent else TextSecondary,
+                fontWeight = if (crossfadeStatus.isCrossfading) FontWeight.Bold else FontWeight.Medium,
               )
             }
-            IconButton(
-              onClick = onShareTrack,
-              modifier = Modifier.minimumInteractiveComponentSize().testTag("sheet_share_button"),
-            ) {
-              Icon(Icons.Rounded.Share, contentDescription = if (isEn) "Share" else "공유", tint = TextPrimary)
+            Row {
+              IconButton(
+                onClick = onOpenFullPlayer,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("sheet_open_now_playing_button"),
+              ) {
+                Icon(
+                  Icons.Rounded.OpenInFull,
+                  contentDescription = if (isEn) "Full screen player" else "전체 화면 플레이어",
+                  tint = TextPrimary,
+                )
+              }
+              IconButton(
+                onClick = onShareTrack,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("sheet_share_button"),
+              ) {
+                Icon(Icons.Rounded.Share, contentDescription = if (isEn) "Share" else "공유", tint = TextPrimary)
+              }
             }
           }
 
@@ -685,13 +583,22 @@ fun PersistentPlayerBottomSheetContent(
                   contentAlignment = Alignment.Center,
                 ) {
                   val artworkSize = minOf(232.dp, (maxHeight - 16.dp).coerceAtLeast(132.dp))
-                  Box(
-                    modifier =
-                      Modifier
-                        .shadow(24.dp, RoundedCornerShape(30.dp))
-                        .clip(RoundedCornerShape(30.dp)),
-                  ) {
-                    SquircleArtwork(track = track, size = artworkSize, cornerRadius = 30.dp)
+                  Box(contentAlignment = Alignment.BottomCenter) {
+                    Box(
+                      modifier =
+                        Modifier
+                          .shadow(24.dp, RoundedCornerShape(30.dp))
+                          .clip(RoundedCornerShape(30.dp)),
+                    ) {
+                      SquircleArtwork(track = track, size = artworkSize, cornerRadius = 30.dp)
+                    }
+                    SyncedLyricsHeadlinePill(
+                      lyricsState = lyricsState,
+                      positionMs = playback.positionMs,
+                      isEn = isEn,
+                      onClick = { pagerScope.launch { pagerState.animateScrollToPage(1) } },
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    )
                   }
                 }
 
@@ -749,6 +656,7 @@ fun PersistentPlayerBottomSheetContent(
                 onSeek = onSeek,
                 onRefresh = { onRefreshLyrics(null, null) },
                 onOpenManualSearch = { showLyricsSearchDialog = true },
+                onLoadLrcFile = onLoadLrcFile,
               )
             }
           }
@@ -920,6 +828,7 @@ fun PersistentPlayerBottomSheetContent(
             }
           }
         }
+        }
 
         if (showLyricsSearchDialog) {
           LyricsSearchDialog(
@@ -995,6 +904,7 @@ private fun ExpandedLyricsPage(
   onSeek: (Long) -> Unit,
   onRefresh: () -> Unit,
   onOpenManualSearch: () -> Unit,
+  onLoadLrcFile: () -> Unit,
 ) {
   Column(
     modifier =
@@ -1056,6 +966,17 @@ private fun ExpandedLyricsPage(
             }
           }
         }
+      }
+      IconButton(
+        onClick = onLoadLrcFile,
+        enabled = track != null,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("lyrics_sheet_load_lrc"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.FileOpen,
+          contentDescription = if (isEn) "Load local .lrc file" else "로컬 .lrc 파일 불러오기",
+          tint = TextPrimary,
+        )
       }
       IconButton(
         onClick = onOpenManualSearch,
@@ -1418,9 +1339,13 @@ fun PlaybackProgressSlider(
 ) {
   val safeDuration = durationMs.coerceAtLeast(1L)
   val playbackFraction = (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+  val view = LocalView.current
+  val hapticFeedback = LocalHapticFeedback.current
 
   var isDragging by remember { mutableStateOf(false) }
   var dragFraction by remember { mutableFloatStateOf(playbackFraction) }
+  var lastMarkerIndex by remember { mutableIntStateOf(SeekMarkerCalculator.markerIndex(playbackFraction)) }
+  var lastHapticElapsedMs by remember { mutableLongStateOf(0L) }
   val activeFraction = if (isDragging) dragFraction else playbackFraction
 
   val thumbRadius by
@@ -1463,6 +1388,11 @@ fun PlaybackProgressSlider(
         .pointerInput(safeDuration) {
           detectTapGestures { offset ->
             val ratio = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+            val idx = SeekMarkerCalculator.markerIndex(ratio)
+            val cue =
+              if (SeekMarkerCalculator.isMajorMilestone(idx)) SeekHapticCue.MAJOR_MILESTONE
+              else SeekHapticCue.MINOR_TICK
+            dispatchSeekHaptic(view, hapticFeedback, cue)
             onSeek((ratio * safeDuration).toLong())
           }
         }
@@ -1472,15 +1402,31 @@ fun PlaybackProgressSlider(
               val ratio = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
               isDragging = true
               dragFraction = ratio
+              lastMarkerIndex = SeekMarkerCalculator.markerIndex(ratio)
+              lastHapticElapsedMs = SystemClock.elapsedRealtime()
+              dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.GRAB)
               onPreviewRatioChange(ratio)
             },
             onHorizontalDrag = { change, _ ->
               change.consume()
               val ratio = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
               dragFraction = ratio
+              val now = SystemClock.elapsedRealtime()
+              val transition =
+                SeekMarkerCalculator.evaluateStepCue(
+                  previousIndex = lastMarkerIndex,
+                  newFraction = ratio,
+                  elapsedSinceLastMs = now - lastHapticElapsedMs,
+                )
+              lastMarkerIndex = transition.markerIndex
+              if (transition.cue != SeekHapticCue.NONE) {
+                lastHapticElapsedMs = now
+                dispatchSeekHaptic(view, hapticFeedback, transition.cue)
+              }
               onPreviewRatioChange(ratio)
             },
             onDragEnd = {
+              dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.COMMIT)
               onSeek((dragFraction * safeDuration).toLong())
               isDragging = false
               onPreviewRatioChange(null)
@@ -1509,6 +1455,28 @@ fun PlaybackProgressSlider(
         strokeWidth = strokePx,
         cap = StrokeCap.Round,
       )
+
+      // Granular track progress markers revealed during scrubbing
+      if (!compact || isDragging) {
+        val markerCount = SeekMarkerCalculator.DEFAULT_MARKER_COUNT
+        for (i in 1 until markerCount) {
+          val markerRatio = i.toFloat() / markerCount.toFloat()
+          val mx = startX + (endX - startX) * markerRatio
+          val isMajor = SeekMarkerCalculator.isMajorMilestone(i, markerCount)
+          if (isDragging || isMajor) {
+            drawCircle(
+              color =
+                when {
+                  isMajor && isDragging -> Color.White.copy(alpha = 0.55f)
+                  isMajor -> Color.White.copy(alpha = 0.22f)
+                  else -> Color.White.copy(alpha = 0.24f)
+                },
+              radius = if (isMajor) 2.2f else 1.25f,
+              center = Offset(mx, centerY),
+            )
+          }
+        }
+      }
 
       // Ambient glow under active track
       if (activeFraction > 0.005f) {

@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.example.data.SettingsStore
@@ -26,6 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -108,6 +110,13 @@ class MacAmpPlaybackService : MediaSessionService() {
                 applyAudioFxToDeck(deck, latestSettings)
               }
 
+              override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+                  fxManager.attachToSession(audioSessionId)
+                  applyAudioFxToDeck(deck, latestSettings)
+                }
+              }
+
               override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (::activeDeck.isInitialized && activeDeck === deck && !isPlaying && isCrossfading) {
                   cancelActiveCrossfadeAndResetStandby()
@@ -127,7 +136,12 @@ class MacAmpPlaybackService : MediaSessionService() {
                 }
               }
 
+              override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                setShuffleOrder(ShuffleOrder.UnshuffledShuffleOrder(mediaItemCount))
+              }
+
               override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                setShuffleOrder(ShuffleOrder.UnshuffledShuffleOrder(mediaItemCount))
                 if (::activeDeck.isInitialized && activeDeck === deck && reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                   preppedTargetKey = null
                   if (!isCrossfading) {
@@ -158,14 +172,32 @@ class MacAmpPlaybackService : MediaSessionService() {
 
     val settingsStore = SettingsStore(this)
     serviceScope.launch {
-      settingsStore.settingsFlow.collectLatest { settings ->
+      combine(settingsStore.settingsFlow, AudioFxLiveBridge.liveParams) { stored, live ->
+        if (live == null) stored
+        else stored.copy(
+          eqEnabled = live.eqEnabled,
+          activeEqPresetId = live.activeEqPresetId,
+          is10BandMode = live.is10BandMode,
+          customBands10 = live.bands10,
+          bassBoost = live.bassBoost,
+          virtualizer = live.virtualizer,
+          reverbIndex = live.reverbIndex,
+        )
+      }.collectLatest { settings ->
         latestSettings = settings
         pauseOnDisconnectEnabled = settings.pauseOnDisconnect
 
         activeDeck.player.setAudioAttributes(audioAttributes, !settings.concurrentPlayback)
         standbyDeck().player.setAudioAttributes(audioAttributes, false)
+        deckA.player.skipSilenceEnabled = settings.gaplessEnabled
+        deckB.player.skipSilenceEnabled = settings.gaplessEnabled
 
-        if (!settings.crossfadeEnabled && isCrossfading) {
+        val transitionMode =
+          GaplessPlaybackEngine.resolveTransitionMode(
+            crossfadeEnabled = settings.crossfadeEnabled,
+            gaplessEnabled = settings.gaplessEnabled,
+          )
+        if (transitionMode == TransitionMode.NONE && isCrossfading) {
           cancelActiveCrossfadeAndResetStandby()
         }
 
@@ -185,7 +217,7 @@ class MacAmpPlaybackService : MediaSessionService() {
           if (!isCrossfading) {
             evaluateCrossfadeReadiness()
           }
-          delay(120L)
+          delay(80L)
         }
       }
   }
@@ -195,10 +227,15 @@ class MacAmpPlaybackService : MediaSessionService() {
     val standby = standbyDeck()
     val settings = latestSettings
     val player = active.player
+    val transitionMode =
+      GaplessPlaybackEngine.resolveTransitionMode(
+        crossfadeEnabled = settings.crossfadeEnabled,
+        gaplessEnabled = settings.gaplessEnabled,
+      )
 
-    if (!settings.crossfadeEnabled || !player.isPlaying) {
+    if (transitionMode == TransitionMode.NONE || !player.isPlaying) {
       if (player.volume != 1f) player.volume = 1f
-      if (preppedTargetKey != null && !settings.crossfadeEnabled) {
+      if (preppedTargetKey != null && transitionMode == TransitionMode.NONE) {
         standby.player.stop()
         standby.player.clearMediaItems()
         preppedTargetKey = null
@@ -213,7 +250,13 @@ class MacAmpPlaybackService : MediaSessionService() {
       nextIndex != C.INDEX_UNSET &&
         !(player.repeatMode == Player.REPEAT_MODE_ONE && nextIndex == player.currentMediaItemIndex)
 
-    val effectiveFadeMs = CrossfadeMath.computeEffectiveFadeMs(settings.crossfadeDurationSec, duration)
+    val effectiveFadeMs =
+      GaplessPlaybackEngine.computeTransitionFadeMsExact(
+        crossfadeEnabled = settings.crossfadeEnabled,
+        crossfadeDurationMs = settings.crossfadeDurationMs,
+        gaplessEnabled = settings.gaplessEnabled,
+        trackDurationMs = duration,
+      )
     if (!hasNext || effectiveFadeMs <= 0L) {
       if (player.volume != 1f) player.volume = 1f
       return
@@ -221,16 +264,23 @@ class MacAmpPlaybackService : MediaSessionService() {
 
     val remaining = duration - position
     val nextItem = player.getMediaItemAt(nextIndex)
-    val targetKey = "${player.currentMediaItemIndex}_${nextIndex}_${nextItem.mediaId}"
+    val targetKey = "${player.currentMediaItemIndex}_${nextIndex}_${nextItem.mediaId}_${settings.gaplessEnabled}"
 
     if (remaining <= effectiveFadeMs + 2500L && preppedTargetKey != targetKey) {
-      prepareStandbyDeck(active = active, standby = standby, nextIndex = nextIndex, targetKey = targetKey)
+      prepareStandbyDeck(
+        active = active,
+        standby = standby,
+        nextIndex = nextIndex,
+        targetKey = targetKey,
+        gaplessEnabled = settings.gaplessEnabled,
+      )
     }
 
     if (
-      CrossfadeMath.shouldTriggerCrossfade(
+      GaplessPlaybackEngine.shouldTriggerTransition(
         isPlaying = player.isPlaying,
         crossfadeEnabled = settings.crossfadeEnabled,
+        gaplessEnabled = settings.gaplessEnabled,
         positionMs = position,
         durationMs = duration,
         effectiveFadeMs = effectiveFadeMs,
@@ -238,7 +288,13 @@ class MacAmpPlaybackService : MediaSessionService() {
       )
     ) {
       if (preppedTargetKey != targetKey) {
-        prepareStandbyDeck(active = active, standby = standby, nextIndex = nextIndex, targetKey = targetKey)
+        prepareStandbyDeck(
+          active = active,
+          standby = standby,
+          nextIndex = nextIndex,
+          targetKey = targetKey,
+          gaplessEnabled = settings.gaplessEnabled,
+        )
       }
       beginCrossfadeTransition(
         outgoing = active,
@@ -246,6 +302,7 @@ class MacAmpPlaybackService : MediaSessionService() {
         effectiveFadeMs = effectiveFadeMs,
         fromTitle = player.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty(),
         toTitle = nextItem.mediaMetadata.title?.toString().orEmpty(),
+        publishTelemetry = transitionMode == TransitionMode.FULL_CROSSFADE,
       )
     }
   }
@@ -255,15 +312,19 @@ class MacAmpPlaybackService : MediaSessionService() {
     standby: PlaybackDeck,
     nextIndex: Int,
     targetKey: String,
+    gaplessEnabled: Boolean,
   ) {
     val count = active.player.mediaItemCount
     if (nextIndex !in 0 until count) return
     val items = (0 until count).map { active.player.getMediaItemAt(it) }
     standby.player.setAudioAttributes(audioAttributes, false)
+    standby.player.skipSilenceEnabled = gaplessEnabled
+    standby.player.playWhenReady = false
     standby.player.repeatMode = active.player.repeatMode
     standby.player.shuffleModeEnabled = active.player.shuffleModeEnabled
     standby.player.volume = 0f
     standby.player.setMediaItems(items, nextIndex, 0L)
+    standby.player.setShuffleOrder(ShuffleOrder.UnshuffledShuffleOrder(items.size))
     standby.player.prepare()
     preppedTargetKey = targetKey
   }
@@ -274,6 +335,7 @@ class MacAmpPlaybackService : MediaSessionService() {
     effectiveFadeMs: Long,
     fromTitle: String,
     toTitle: String,
+    publishTelemetry: Boolean,
   ) {
     activeFadeJob?.cancel()
     isCrossfading = true
@@ -283,6 +345,7 @@ class MacAmpPlaybackService : MediaSessionService() {
     // Transfer audio focus & session ownership cleanly to incoming deck before starting playback
     outgoing.player.setAudioAttributes(audioAttributes, false)
     incoming.player.setAudioAttributes(audioAttributes, !latestSettings.concurrentPlayback)
+    incoming.player.skipSilenceEnabled = latestSettings.gaplessEnabled
     incoming.player.volume = 0f
     incoming.player.play()
 
@@ -304,16 +367,18 @@ class MacAmpPlaybackService : MediaSessionService() {
             val t = (elapsed.toFloat() / effectiveFadeMs.toFloat()).coerceIn(0f, 1f)
             outgoing.player.volume = CrossfadeMath.outgoingGain(t)
             incoming.player.volume = CrossfadeMath.incomingGain(t)
-            CrossfadeTelemetry.update(
-              CrossfadeStatus(
-                isCrossfading = t < 1f,
-                progress = t,
-                fromTitle = fromTitle,
-                toTitle = toTitle,
-              ),
-            )
+            if (publishTelemetry) {
+              CrossfadeTelemetry.update(
+                CrossfadeStatus(
+                  isCrossfading = t < 1f,
+                  progress = t,
+                  fromTitle = fromTitle,
+                  toTitle = toTitle,
+                ),
+              )
+            }
             if (t >= 1f) break
-            delay(30L)
+            delay(24L)
           }
         } finally {
           outgoing.player.volume = 0f

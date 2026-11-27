@@ -48,6 +48,7 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -134,6 +135,26 @@ fun QueueScreen(
       onBack = onBack,
       onGoHome = onGoHome,
       trailingContent = {
+        IconToggleButton(
+          checked = playback.shuffleEnabled,
+          onCheckedChange = { onToggleShuffle() },
+          colors =
+            IconButtonDefaults.iconToggleButtonColors(
+              containerColor = Color.Transparent,
+              contentColor = TextSecondary,
+              checkedContainerColor = skin.accent.copy(alpha = 0.22f),
+              checkedContentColor = skin.accent,
+            ),
+          modifier =
+            Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("queue_shuffle_toggle_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Shuffle,
+            contentDescription = if (isEn) "Toggle Shuffle" else "셔플 전환",
+          )
+        }
         if (upcomingEntries.isNotEmpty()) {
           IconButton(
             onClick = onClearUpcoming,
@@ -304,8 +325,8 @@ fun QueueScreen(
             )
             Text(
               text =
-                if (isEn) "Shuffle is ON — Tap to follow exact Up Next order"
-                else "셔플 재생 중 — 탭하면 대기열 순서대로 재생됩니다",
+                if (isEn) "Shuffle is ON — Queue randomized & synced (Tap to restore order)"
+                else "셔플 켜짐 — 대기열 순서가 무작위로 동기화됨 (탭하면 원래 순서 복원)",
               style = MaterialTheme.typography.bodySmall,
               color = TextPrimary,
               modifier = Modifier.weight(1f),

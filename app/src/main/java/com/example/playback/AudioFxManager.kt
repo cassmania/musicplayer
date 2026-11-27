@@ -11,6 +11,38 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlin.math.ln
+
+object EqHeadroomMath {
+  fun computeHeadroomGain(bands10: FloatArray): Float {
+    val maxBoostDb = bands10.maxOrNull()?.coerceAtLeast(0f) ?: 0f
+    return if (maxBoostDb > 3f) 1f / (1f + (maxBoostDb - 3f) * 0.045f) else 1f
+  }
+
+  fun computeHeadroomAttenuationDb(bands10: List<Float>): Float {
+    val gain = computeHeadroomGain(FloatArray(10) { idx -> bands10.getOrElse(idx) { 0f } })
+    return if (gain >= 0.999f) 0f else (20f * (ln(gain) / ln(10f)))
+  }
+}
+
+data class LiveAudioFxParams(
+  val eqEnabled: Boolean,
+  val activeEqPresetId: String,
+  val is10BandMode: Boolean,
+  val bands10: List<Float>,
+  val bassBoost: Int,
+  val virtualizer: Int,
+  val reverbIndex: Int,
+)
+
+object AudioFxLiveBridge {
+  private val _liveParams = MutableStateFlow<LiveAudioFxParams?>(null)
+  val liveParams: StateFlow<LiveAudioFxParams?> = _liveParams.asStateFlow()
+
+  fun publish(params: LiveAudioFxParams) {
+    _liveParams.value = params
+  }
+}
 
 data class Media3AudioFxStatus(
   val audioSessionId: Int = 0,
@@ -22,6 +54,8 @@ data class Media3AudioFxStatus(
   val bassBoostSupported: Boolean = false,
   val virtualizerSupported: Boolean = false,
   val auxEffectId: Int = AuxEffectInfo.NO_AUX_EFFECT_ID,
+  val appliedBands10: List<Float> = List(10) { 0f },
+  val headroomAttenuationDb: Float = 0f,
 )
 
 object AudioFxTelemetry {
@@ -34,6 +68,17 @@ object AudioFxTelemetry {
         sampleRateHz = sampleRateHz,
         channelCount = channelCount,
         processorActive = active && sampleRateHz > 0,
+      )
+    }
+  }
+
+  fun updateAppliedEq(enabled: Boolean, bands10: List<Float>) {
+    val sanitized = List(10) { idx -> bands10.getOrElse(idx) { 0f }.coerceIn(-15f, 15f) }
+    val headroomDb = if (enabled) EqHeadroomMath.computeHeadroomAttenuationDb(sanitized) else 0f
+    _status.update {
+      it.copy(
+        appliedBands10 = if (enabled) sanitized else List(10) { 0f },
+        headroomAttenuationDb = headroomDb,
       )
     }
   }
@@ -167,6 +212,7 @@ class AudioFxManager(
     }
     if (isTelemetryActive) {
       AudioFxTelemetry.updateAuxEffectId(auxEffectInfo.effectId)
+      AudioFxTelemetry.updateAppliedEq(enabled = enabled, bands10 = bands10)
     }
     return auxEffectInfo
   }

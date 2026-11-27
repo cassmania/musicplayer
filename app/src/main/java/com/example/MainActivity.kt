@@ -13,16 +13,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetValue
@@ -53,10 +56,12 @@ import androidx.navigation.toRoute
 import com.example.model.LanguageMode
 import com.example.model.LibraryTab
 import com.example.model.TrackItem
+import com.example.playback.ForegroundShakeSkipEffect
 import com.example.ui.components.MacOsAmbientBackdrop
 import com.example.ui.components.PersistentPlayerBottomSheetContent
 import com.example.ui.screens.BackupRestoreDialog
 import com.example.ui.screens.CollectionDetailScreen
+import com.example.ui.screens.CrossfadeSettingsScreen
 import com.example.ui.screens.EqualizerScreen
 import com.example.ui.screens.FaqDialog
 import com.example.ui.screens.LibraryScreen
@@ -69,7 +74,8 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SkinThemeScreen
 import com.example.ui.screens.SleepTimerDialog
 import com.example.ui.screens.VideoPlayerScreen
-import com.example.ui.theme.MacAmpTheme
+import com.example.ui.theme.LocalMacAmpSkin
+import com.example.ui.theme.MacAmpDynamicThemeProvider
 import com.example.ui.theme.TextPrimary
 import com.example.viewmodel.MacAmpViewModel
 import kotlinx.coroutines.launch
@@ -81,6 +87,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object RouteQueue
 @Serializable data object RouteEqualizer
 @Serializable data object RouteSettings
+@Serializable data object RouteCrossfadeSettings
 @Serializable data object RouteSkinTheme
 @Serializable data object RouteOtaUpdates
 @Serializable data object RouteRecap
@@ -164,6 +171,11 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
       uri?.let { vm.importBackup(it) }
     }
 
+  val pickLrcFileLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      uri?.let { vm.importLrcForCurrentTrack(it) }
+    }
+
   fun triggerMediaStoreScan() {
     val perm =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -192,7 +204,13 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
     navController.popBackStack(RouteLibrary, inclusive = false)
   }
 
-  MacAmpTheme(activeSkin = state.activeSkin) {
+  MacAmpDynamicThemeProvider(
+    activeSkin = state.activeSkin,
+    availableSkins = state.skins,
+    blurIntensity = state.settings.glassBlurIntensity,
+    onSelectSkin = vm::selectSkin,
+    onSelectBlurIntensity = vm::setGlassBlurIntensity,
+  ) {
     val backEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backEntry?.destination?.route ?: ""
     val showPersistentSheet =
@@ -200,14 +218,20 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
         !currentRoute.contains("RouteNowPlaying") &&
         !currentRoute.contains("RouteQueue")
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val sheetPeekHeight = if (showPersistentSheet) 154.dp + navBarBottom else 0.dp
+    val sheetPeekHeight = if (showPersistentSheet) 148.dp + navBarBottom else 0.dp
     val isSheetExpanded =
       bottomSheetState.currentValue == SheetValue.Expanded ||
         bottomSheetState.targetValue == SheetValue.Expanded
+    val dynamicSheetColor = LocalMacAmpSkin.current.sheetContainerColor
 
     BackHandler(enabled = bottomSheetState.currentValue == SheetValue.Expanded) {
       scope.launch { bottomSheetState.partialExpand() }
     }
+
+    ForegroundShakeSkipEffect(
+      enabled = state.settings.shakeToSkipEnabled,
+      onShakeSkip = vm::skipNextFromShake,
+    )
 
     MacOsAmbientBackdrop {
       BottomSheetScaffold(
@@ -216,18 +240,25 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
         sheetPeekHeight = sheetPeekHeight,
         sheetMaxWidth = 720.dp,
         sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        sheetContainerColor = Color(0xF2141720),
+        sheetContainerColor = dynamicSheetColor,
         sheetContentColor = TextPrimary,
         sheetTonalElevation = 8.dp,
         sheetShadowElevation = if (state.settings.dockFloatingGlow) 20.dp else 8.dp,
         sheetSwipeEnabled = showPersistentSheet,
         sheetDragHandle = {
           if (showPersistentSheet) {
-            BottomSheetDefaults.DragHandle(
-              color = Color.White.copy(alpha = 0.35f),
-              width = 40.dp,
-              height = 4.dp,
-            )
+            Box(
+              modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Box(
+                modifier =
+                  Modifier
+                    .width(40.dp)
+                    .height(4.dp)
+                    .background(Color.White.copy(alpha = 0.35f), CircleShape),
+              )
+            }
           }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -237,6 +268,8 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
               playback = state.playback,
               lyricsState = state.lyricsState,
               crossfadeStatus = state.crossfadeStatus,
+              crossfadeEnabled = state.settings.crossfadeEnabled,
+              crossfadeDurationMs = state.settings.crossfadeDurationMs,
               eqEnabled = state.settings.eqEnabled,
               language = state.settings.language,
               isExpanded = isSheetExpanded,
@@ -275,6 +308,13 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   shareTextOrTrack("🎵 ${t.title} - ${t.artist} (MacAmp)")
                 }
               },
+              onLoadLrcFile = { pickLrcFileLauncher.launch(arrayOf("*/*")) },
+              onOpenFullPlayer = {
+                scope.launch { bottomSheetState.partialExpand() }
+                if (!currentRoute.contains("RouteNowPlaying")) {
+                  navController.navigate(RouteNowPlaying)
+                }
+              },
             )
           }
         },
@@ -298,6 +338,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onSelectTab = vm::selectTab,
                   onToggleSearch = vm::toggleSearchVisibility,
                   onSearchQueryChange = vm::updateSearchQuery,
+                  onSearchFilterScopeChange = vm::setSearchFilterScope,
                   onSortOrderChange = vm::setSortOrder,
                   onToggleSortDirection = vm::toggleSortDirection,
                   onPlayTracks = vm::playTracks,
@@ -314,6 +355,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onCreatePlaylist = vm::createPlaylist,
                   onAddTrackToPlaylist = vm::addTrackToPlaylist,
                   onDeletePlaylist = vm::deletePlaylist,
+                  onCreateSmartPlaylist = vm::createSmartPlaylist,
+                  onAutoGenerateSmartPlaylists = vm::autoGenerateSmartPlaylists,
+                  onDeleteSmartPlaylist = vm::deleteSmartPlaylist,
                   onPlayNext = vm::playNext,
                   onAddToQueue = vm::addToQueue,
                   onShareTrack = { t -> shareTextOrTrack("🎵 ${t.title} - ${t.artist} (MacAmp)") },
@@ -364,6 +408,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                       shareTextOrTrack("🎵 ${t.title} - ${t.artist} (MacAmp)")
                     }
                   },
+                  lyricsState = state.lyricsState,
+                  onRefreshLyrics = vm::refreshLyrics,
+                  onLoadLrcFile = { pickLrcFileLauncher.launch(arrayOf("*/*")) },
                 )
               }
 
@@ -412,9 +459,11 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onOpenSleepTimer = { showSleepTimerDialog = true },
                   onOpenEqualizer = { navController.navigate(RouteEqualizer) },
                   onToggleConcurrent = vm::setConcurrentPlayback,
+                  onOpenCrossfadeSettings = { navController.navigate(RouteCrossfadeSettings) },
                   onToggleCrossfade = { enabled -> vm.setCrossfade(enabled) },
-                  onCrossfadeDurationChange = { sec -> vm.setCrossfade(true, sec) },
+                  onCrossfadeDurationMsChange = { ms -> vm.setCrossfadeDurationMs(ms) },
                   onToggleGapless = vm::setGapless,
+                  onToggleShakeToSkip = vm::setShakeToSkip,
                   onToggleDockGlow = vm::setDockFloatingGlow,
                   onOpenVideoPlayer = { navController.navigate(RouteVideoPlayer) },
                   onScanVideo = {
@@ -423,6 +472,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                     )
                   },
                   onOpenSkinTheme = { navController.navigate(RouteSkinTheme) },
+                  onCycleBlurIntensity = vm::cycleGlassBlurIntensity,
                   onShareLibrary = {
                     val summary =
                       state.tracks.take(10).joinToString("\n") { "• ${it.title} - ${it.artist}" }
@@ -449,12 +499,23 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                 )
               }
 
+              composable<RouteCrossfadeSettings> {
+                CrossfadeSettingsScreen(
+                  state = state,
+                  onBack = { navController.popBackStack() },
+                  onGoHome = ::goHome,
+                  onToggleCrossfade = { enabled -> vm.setCrossfade(enabled) },
+                  onCrossfadeDurationMsChange = { ms -> vm.setCrossfadeDurationMs(ms) },
+                )
+              }
+
               composable<RouteSkinTheme> {
                 SkinThemeScreen(
                   state = state,
                   onBack = { navController.popBackStack() },
                   onGoHome = ::goHome,
                   onSelectSkin = vm::selectSkin,
+                  onSelectBlurIntensity = vm::setGlassBlurIntensity,
                 )
               }
 

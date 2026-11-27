@@ -31,12 +31,32 @@ object CrossfadeTelemetry {
 object CrossfadeMath {
   const val MIN_DURATION_SEC = 1
   const val MAX_DURATION_SEC = 12
+  const val MIN_DURATION_MS = 250
+  const val MAX_DURATION_MS = 12_000
+  const val DEFAULT_DURATION_MS = 4_000
+
+  fun clampDurationMs(durationMs: Int): Int =
+    durationMs.coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
 
   fun computeEffectiveFadeMs(configuredSec: Int, trackDurationMs: Long): Long {
     if (trackDurationMs < 3000L) return 0L
     val desiredMs = configuredSec.coerceIn(MIN_DURATION_SEC, MAX_DURATION_SEC) * 1000L
     val maxAllowedMs = (trackDurationMs * 0.42f).toLong().coerceAtLeast(1000L)
     return min(desiredMs, maxAllowedMs)
+  }
+
+  fun computeEffectiveFadeMsExact(configuredMs: Int, trackDurationMs: Long): Long {
+    if (trackDurationMs < 2000L) return 0L
+    val desiredMs = clampDurationMs(configuredMs).toLong()
+    val maxAllowedMs = (trackDurationMs * 0.42f).toLong().coerceAtLeast(MIN_DURATION_MS.toLong())
+    return min(desiredMs, maxAllowedMs)
+  }
+
+  fun parseValidatedDurationMs(input: String): Int? {
+    val clean = input.trim()
+    if (clean.isEmpty()) return null
+    val parsed = clean.toIntOrNull() ?: return null
+    return if (parsed in MIN_DURATION_MS..MAX_DURATION_MS) parsed else null
   }
 
   fun shouldTriggerCrossfade(
