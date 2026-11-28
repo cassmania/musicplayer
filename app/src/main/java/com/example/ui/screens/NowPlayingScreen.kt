@@ -343,6 +343,8 @@ fun NowPlayingScreen(
         durationMs = duration,
         accentColor = skin.accent,
         compact = false,
+        bufferedPositionMs = pb.bufferedPositionMs,
+        isEn = isEn,
         onPreviewRatioChange = { previewRatio = it },
         onSeek = onSeek,
         modifier = Modifier.fillMaxWidth().testTag("now_playing_seekbar"),

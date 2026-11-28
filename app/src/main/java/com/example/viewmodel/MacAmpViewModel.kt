@@ -83,6 +83,7 @@ data class PlaybackUiState(
   val currentQueueIndex: Int = 0,
   val isPlaying: Boolean = false,
   val positionMs: Long = 0L,
+  val bufferedPositionMs: Long = 0L,
   val durationMs: Long = 0L,
   val shuffleEnabled: Boolean = false,
   val repeatMode: RepeatMode = RepeatMode.ALL,
@@ -209,6 +210,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   private var eqPersistJob: Job? = null
   private var pendingPlayRequest: Triple<List<TrackItem>, Int, Boolean>? = null
   private var hasAutoStarted = false
+  private var pendingSeekHoldUntilMs = 0L
 
   private data class NavFilterState(
     val selectedTab: LibraryTab = LibraryTab.FOR_YOU,
@@ -508,6 +510,25 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
                   viewModelScope.launch { repository.recordTrackPlayed(matched.id) }
                 }
               }
+              override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+              ) {
+                if (
+                  reason == Player.DISCONTINUITY_REASON_SEEK ||
+                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                ) {
+                  val targetMs = newPosition.positionMs.coerceAtLeast(0L)
+                  pendingSeekHoldUntilMs = 0L
+                  playbackFlow.update {
+                    it.copy(
+                      positionMs = targetMs,
+                      bufferedPositionMs = controller.bufferedPosition.coerceAtLeast(0L),
+                    )
+                  }
+                }
+              }
             },
           )
         }
@@ -520,22 +541,26 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       while (true) {
         val controller = mediaController
+        val isPlayingNow = controller?.isPlaying == true
         if (controller != null) {
           val dur = controller.duration.coerceAtLeast(0L)
+          val buf = controller.bufferedPosition.coerceAtLeast(0L)
           val pos = controller.currentPosition.coerceAtLeast(0L)
           val activeIndex = controller.currentMediaItemIndex
+          val nowMs = System.nanoTime() / 1_000_000L
           playbackFlow.update {
             val safeIdx =
               if (activeIndex in it.queueEntries.indices) activeIndex else it.currentQueueIndex
             it.copy(
-              isPlaying = controller.isPlaying,
-              positionMs = pos,
+              isPlaying = isPlayingNow,
+              positionMs = if (nowMs < pendingSeekHoldUntilMs) it.positionMs else pos,
+              bufferedPositionMs = buf,
               durationMs = if (dur > 0L) dur else (it.currentTrack?.durationMs ?: 0L),
               currentQueueIndex = safeIdx,
             )
           }
         }
-        delay(250)
+        delay(if (isPlayingNow) 120L else 250L)
       }
     }
   }
@@ -890,8 +915,12 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun seekTo(positionMs: Long) {
-    mediaController?.seekTo(positionMs.coerceAtLeast(0L))
-    playbackFlow.update { it.copy(positionMs = positionMs) }
+    val clamped = positionMs.coerceAtLeast(0L)
+    val dur = playbackFlow.value.durationMs
+    val bounded = if (dur > 0L) clamped.coerceAtMost(dur) else clamped
+    pendingSeekHoldUntilMs = System.nanoTime() / 1_000_000L + 350L
+    mediaController?.seekTo(bounded)
+    playbackFlow.update { it.copy(positionMs = bounded) }
   }
 
   fun toggleShuffle() {

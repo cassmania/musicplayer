@@ -109,6 +109,8 @@ fun MiniPlayerBar(
       durationMs = duration,
       accentColor = skin.accent,
       compact = true,
+      bufferedPositionMs = playback.bufferedPositionMs,
+      isEn = isEn,
       onPreviewRatioChange = { previewRatio = it },
       onSeek = onSeek,
       modifier =
