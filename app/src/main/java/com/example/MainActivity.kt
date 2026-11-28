@@ -59,6 +59,7 @@ import com.example.model.TrackItem
 import com.example.playback.ForegroundShakeSkipEffect
 import com.example.ui.components.MacOsAmbientBackdrop
 import com.example.ui.components.PersistentPlayerBottomSheetContent
+import com.example.ui.screens.AiCoverStudioScreen
 import com.example.ui.screens.BackupRestoreDialog
 import com.example.ui.screens.CollectionDetailScreen
 import com.example.ui.screens.CrossfadeSettingsScreen
@@ -92,6 +93,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object RouteOtaUpdates
 @Serializable data object RouteRecap
 @Serializable data object RouteVideoPlayer
+@Serializable data class RouteAiCoverStudio(val trackId: String? = null)
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -268,6 +270,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
               playback = state.playback,
               lyricsState = state.lyricsState,
               crossfadeStatus = state.crossfadeStatus,
+              gainRampStatus = state.gainRampStatus,
+              audioStreamStats = state.audioStreamStats,
+              audioFxStatus = state.audioFxStatus,
               crossfadeEnabled = state.settings.crossfadeEnabled,
               crossfadeDurationMs = state.settings.crossfadeDurationMs,
               eqEnabled = state.settings.eqEnabled,
@@ -363,6 +368,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onShareTrack = { t -> shareTextOrTrack("🎵 ${t.title} - ${t.artist} (MacAmp)") },
                   onToggleMultiSelect = vm::toggleMultiSelectMode,
                   onToggleTrackSelect = vm::toggleTrackSelection,
+                  onOpenAiCoverStudio = { trackId ->
+                    navController.navigate(RouteAiCoverStudio(trackId))
+                  },
                 )
               }
 
@@ -411,6 +419,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   lyricsState = state.lyricsState,
                   onRefreshLyrics = vm::refreshLyrics,
                   onLoadLrcFile = { pickLrcFileLauncher.launch(arrayOf("*/*")) },
+                  onOpenAiCoverStudio = { trackId ->
+                    navController.navigate(RouteAiCoverStudio(trackId))
+                  },
                 )
               }
 
@@ -445,6 +456,10 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onReverbChange = vm::setReverbIndex,
                   onBassBoostChange = vm::setBassBoost,
                   onVirtualizerChange = vm::setVirtualizer,
+                  onSaveUserPreset = vm::saveCurrentAsEqPreset,
+                  onRenameUserPreset = vm::renameUserEqPreset,
+                  onDeleteUserPreset = vm::deleteUserEqPreset,
+                  onDuplicatePresetToUser = vm::duplicatePresetToUserProfile,
                 )
               }
 
@@ -456,6 +471,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onOpenUpdates = { navController.navigate(RouteOtaUpdates) },
                   onOpenRecap = { navController.navigate(RouteRecap) },
                   onOpenMusicScan = { showScanDialog = true },
+                  onOpenAiCoverStudio = { navController.navigate(RouteAiCoverStudio(null)) },
                   onOpenSleepTimer = { showSleepTimerDialog = true },
                   onOpenEqualizer = { navController.navigate(RouteEqualizer) },
                   onToggleConcurrent = vm::setConcurrentPlayback,
@@ -463,6 +479,19 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onToggleCrossfade = { enabled -> vm.setCrossfade(enabled) },
                   onCrossfadeDurationMsChange = { ms -> vm.setCrossfadeDurationMs(ms) },
                   onToggleGapless = vm::setGapless,
+                  onTogglePauseResumeFade = { enabled -> vm.setPauseResumeFade(enabled) },
+                  onPauseRampDurationMsChange = { ms ->
+                    vm.setPauseResumeFade(
+                      enabled = state.settings.pauseResumeFadeEnabled,
+                      pauseDurationMs = ms,
+                    )
+                  },
+                  onResumeRampDurationMsChange = { ms ->
+                    vm.setPauseResumeFade(
+                      enabled = state.settings.pauseResumeFadeEnabled,
+                      resumeDurationMs = ms,
+                    )
+                  },
                   onToggleShakeToSkip = vm::setShakeToSkip,
                   onToggleDockGlow = vm::setDockFloatingGlow,
                   onOpenVideoPlayer = { navController.navigate(RouteVideoPlayer) },
@@ -556,6 +585,20 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                       PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
                     )
                   },
+                )
+              }
+
+              composable<RouteAiCoverStudio> { entry ->
+                val args = entry.toRoute<RouteAiCoverStudio>()
+                AiCoverStudioScreen(
+                  state = state,
+                  initialTrackId = args.trackId,
+                  onBack = { navController.popBackStack() },
+                  onGoHome = ::goHome,
+                  onGenerateCover = vm::generateAiAlbumArt,
+                  onGenerateAllMissing = vm::generateAllMissingAlbumArt,
+                  onClearGeneratedArt = vm::clearAiAlbumArt,
+                  onSaveTags = vm::saveTrackMetadataTags,
                 )
               }
             }

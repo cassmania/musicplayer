@@ -5,14 +5,22 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.AuxEffectInfo
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.ShuffleOrder
@@ -38,7 +46,63 @@ class MacAmpPlaybackService : MediaSessionService() {
     val player: ExoPlayer,
     val eqProcessor: Media3EqualizerAudioProcessor,
     val fxManager: AudioFxManager,
-  )
+  ) {
+    lateinit var sessionPlayer: ForwardingPlayer
+  }
+
+  private inner class MacAmpSessionPlayer(
+    private val deck: PlaybackDeck,
+  ) : ForwardingPlayer(deck.player) {
+    override fun pause() {
+      handlePauseRequest(deck)
+    }
+
+    override fun play() {
+      handleResumeRequest(deck)
+    }
+
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+      if (playWhenReady) {
+        handleResumeRequest(deck)
+      } else {
+        handlePauseRequest(deck)
+      }
+    }
+
+    override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
+      onQueueReplaced(deck)
+      super.setMediaItems(mediaItems, resetPosition)
+    }
+
+    override fun setMediaItems(
+      mediaItems: MutableList<MediaItem>,
+      startIndex: Int,
+      startPositionMs: Long,
+    ) {
+      onQueueReplaced(deck)
+      super.setMediaItems(mediaItems, startIndex, startPositionMs)
+    }
+
+    override fun setMediaItems(mediaItems: MutableList<MediaItem>) {
+      onQueueReplaced(deck)
+      super.setMediaItems(mediaItems)
+    }
+
+    override fun setMediaItem(mediaItem: MediaItem) {
+      onQueueReplaced(deck)
+      super.setMediaItem(mediaItem)
+    }
+
+    override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
+      onQueueReplaced(deck)
+      super.setMediaItem(mediaItem, startPositionMs)
+    }
+
+    override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) {
+      onQueueReplaced(deck)
+      super.setMediaItem(mediaItem, resetPosition)
+    }
+  }
 
   private var mediaSession: MediaSession? = null
   private lateinit var deckA: PlaybackDeck
@@ -49,11 +113,18 @@ class MacAmpPlaybackService : MediaSessionService() {
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var crossfadeMonitorJob: Job? = null
   private var activeFadeJob: Job? = null
+  private var gainRampJob: Job? = null
   private var isCrossfading: Boolean = false
+  private var activeRampPhase: GainRampPhase = GainRampPhase.IDLE
+  private var pausedViaSmoothRamp: Boolean = false
+  private var justReplacedQueue: Boolean = false
   private var preppedTargetKey: String? = null
 
   private var pauseOnDisconnectEnabled = true
   private var latestSettings = PlayerSettings()
+
+  private val isGainRamping: Boolean
+    get() = activeRampPhase != GainRampPhase.IDLE
 
   private val audioAttributes =
     AudioAttributes.Builder()
@@ -65,6 +136,7 @@ class MacAmpPlaybackService : MediaSessionService() {
     object : BroadcastReceiver() {
       override fun onReceive(context: Context?, intent: Intent?) {
         if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && pauseOnDisconnectEnabled) {
+          cancelPauseResumeRamp(restoreVolume = true)
           cancelActiveCrossfadeAndResetStandby()
           activeDeck.player.pause()
         }
@@ -75,11 +147,19 @@ class MacAmpPlaybackService : MediaSessionService() {
 
   private fun createDeck(id: String, initialTelemetryActive: Boolean): PlaybackDeck {
     val eqProcessor =
-      Media3EqualizerAudioProcessor { sampleRateHz, channelCount, active ->
-        if (::activeDeck.isInitialized && activeDeck.id == id) {
-          AudioFxTelemetry.updateProcessorFormat(sampleRateHz, channelCount, active)
-        }
-      }
+      Media3EqualizerAudioProcessor(
+        onFormatChanged = { sampleRateHz, channelCount, active ->
+          if (::activeDeck.isInitialized && activeDeck.id == id) {
+            AudioFxTelemetry.updateProcessorFormat(sampleRateHz, channelCount, active)
+            AudioStreamStatsTelemetry.updateProcessorFormat(sampleRateHz, channelCount)
+          }
+        },
+        onSignalLevel = { rmsNorm, peakNorm ->
+          if (::activeDeck.isInitialized && activeDeck.id == id) {
+            AudioStreamStatsTelemetry.updateSignalLevels(rmsNorm, peakNorm)
+          }
+        },
+      )
     val fxManager = AudioFxManager(isTelemetryActive = initialTelemetryActive)
     val renderersFactory =
       object : DefaultRenderersFactory(this) {
@@ -103,6 +183,30 @@ class MacAmpPlaybackService : MediaSessionService() {
         .setHandleAudioBecomingNoisy(false)
         .build()
         .apply {
+          addAnalyticsListener(
+            object : AnalyticsListener {
+              override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?,
+              ) {
+                if (::activeDeck.isInitialized && activeDeck === deck) {
+                  publishExoAudioFormat(deck, format)
+                }
+              }
+
+              override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+              ) {
+                if (::activeDeck.isInitialized && activeDeck === deck) {
+                  AudioStreamStatsTelemetry.updateDecoder(decoderName)
+                }
+              }
+            },
+          )
           addListener(
             object : Player.Listener {
               override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -110,16 +214,37 @@ class MacAmpPlaybackService : MediaSessionService() {
                 applyAudioFxToDeck(deck, latestSettings)
               }
 
+              override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (::activeDeck.isInitialized && activeDeck === deck && mediaItem != null) {
+                  val uriStr = mediaItem.localConfiguration?.uri?.toString()
+                  AudioStreamStatsTelemetry.resetForTrack(mediaItem.mediaId, uriStr)
+                  publishExoAudioFormat(deck, audioFormat)
+                  probeMetadataBitrateIfMissing(mediaItem.mediaId, mediaItem.localConfiguration?.uri, audioFormat)
+                }
+              }
+
               override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY && audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
                   fxManager.attachToSession(audioSessionId)
                   applyAudioFxToDeck(deck, latestSettings)
                 }
+                if (playbackState == Player.STATE_READY && ::activeDeck.isInitialized && activeDeck === deck) {
+                  publishExoAudioFormat(deck, audioFormat)
+                }
+                if (playbackState == Player.STATE_ENDED && ::activeDeck.isInitialized && activeDeck === deck) {
+                  pausedViaSmoothRamp = false
+                  if (!isCrossfading && !isGainRamping && volume != 1f) {
+                    volume = 1f
+                  }
+                }
               }
 
               override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (::activeDeck.isInitialized && activeDeck === deck && !isPlaying && isCrossfading) {
-                  cancelActiveCrossfadeAndResetStandby()
+                if (::activeDeck.isInitialized && activeDeck === deck) {
+                  AudioStreamStatsTelemetry.updatePlaying(isPlaying)
+                  if (!isPlaying && isCrossfading) {
+                    cancelActiveCrossfadeAndResetStandby()
+                  }
                 }
               }
 
@@ -158,7 +283,279 @@ class MacAmpPlaybackService : MediaSessionService() {
         }
 
     deck = PlaybackDeck(id = id, player = exoPlayer, eqProcessor = eqProcessor, fxManager = fxManager)
+    deck.sessionPlayer = MacAmpSessionPlayer(deck)
     return deck
+  }
+
+  private fun publishExoAudioFormat(deck: PlaybackDeck, format: Format?) {
+    val item = deck.player.currentMediaItem
+    val trackId = item?.mediaId
+    val uriString = item?.localConfiguration?.uri?.toString()
+    if (format == null) {
+      if (trackId != null) {
+        AudioStreamStatsTelemetry.updateFormat(
+          trackId = trackId,
+          mimeType = null,
+          codecs = null,
+          uriString = uriString,
+          encodedBitrateBps = 0,
+          sampleRateHz = 0,
+          channelCount = 0,
+          pcmEncoding = 0,
+        )
+      }
+      return
+    }
+    AudioStreamStatsTelemetry.updateFormat(
+      trackId = trackId,
+      mimeType = format.sampleMimeType ?: format.containerMimeType,
+      codecs = format.codecs,
+      uriString = uriString,
+      encodedBitrateBps = format.bitrate.takeIf { it != Format.NO_VALUE && it > 0 } ?: 0,
+      sampleRateHz = format.sampleRate.takeIf { it != Format.NO_VALUE && it > 0 } ?: 0,
+      channelCount = format.channelCount.takeIf { it != Format.NO_VALUE && it > 0 } ?: 0,
+      pcmEncoding = format.pcmEncoding.takeIf { it != Format.NO_VALUE && it > 0 } ?: 0,
+    )
+  }
+
+  private fun probeMetadataBitrateIfMissing(trackId: String, uri: Uri?, format: Format?) {
+    if (uri == null) return
+    if (format != null && format.bitrate != Format.NO_VALUE && format.bitrate > 0) return
+    serviceScope.launch(Dispatchers.IO) {
+      val retriever = MediaMetadataRetriever()
+      val (bitrateBps, mime) =
+        runCatching {
+          retriever.setDataSource(this@MacAmpPlaybackService, uri)
+          val br = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+          val m = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+          br to m
+        }.getOrDefault(0 to null)
+      runCatching { retriever.release() }
+      if (bitrateBps > 0 || !mime.isNullOrBlank()) {
+        AudioStreamStatsTelemetry.updateFormat(
+          trackId = trackId,
+          mimeType = mime,
+          codecs = format?.codecs,
+          uriString = uri.toString(),
+          encodedBitrateBps = bitrateBps,
+          sampleRateHz = format?.sampleRate?.takeIf { it > 0 } ?: 0,
+          channelCount = format?.channelCount?.takeIf { it > 0 } ?: 0,
+          pcmEncoding = format?.pcmEncoding?.takeIf { it > 0 } ?: 0,
+        )
+      }
+    }
+  }
+
+  private fun onQueueReplaced(deck: PlaybackDeck) {
+    if (deck !== activeDeck) return
+    justReplacedQueue = true
+    pausedViaSmoothRamp = false
+    cancelPauseResumeRamp(restoreVolume = true)
+  }
+
+  private fun handlePauseRequest(deck: PlaybackDeck) {
+    if (deck !== activeDeck) {
+      deck.player.pause()
+      return
+    }
+    justReplacedQueue = false
+
+    if (isCrossfading) {
+      cancelActiveCrossfadeAndResetStandby(restoreVolume = false)
+      if (!latestSettings.pauseResumeFadeEnabled) {
+        deck.player.volume = 1f
+        deck.player.pause()
+      } else {
+        startPauseGainRamp(deck)
+      }
+      return
+    }
+
+    if (!latestSettings.pauseResumeFadeEnabled) {
+      pausedViaSmoothRamp = false
+      cancelPauseResumeRamp(restoreVolume = true)
+      deck.player.pause()
+      return
+    }
+
+    if (activeRampPhase == GainRampPhase.RAMPING_DOWN) {
+      return
+    }
+
+    if (!deck.player.playWhenReady && activeRampPhase == GainRampPhase.IDLE) {
+      deck.player.pause()
+      return
+    }
+
+    startPauseGainRamp(deck)
+  }
+
+  private fun handleResumeRequest(deck: PlaybackDeck) {
+    if (deck !== activeDeck) {
+      deck.player.play()
+      return
+    }
+
+    if (justReplacedQueue) {
+      justReplacedQueue = false
+      pausedViaSmoothRamp = false
+      cancelPauseResumeRamp(restoreVolume = true)
+      deck.player.play()
+      return
+    }
+
+    if (!latestSettings.pauseResumeFadeEnabled) {
+      pausedViaSmoothRamp = false
+      cancelPauseResumeRamp(restoreVolume = true)
+      deck.player.play()
+      return
+    }
+
+    if (activeRampPhase == GainRampPhase.RAMPING_UP) {
+      return
+    }
+
+    if (pausedViaSmoothRamp || !deck.player.playWhenReady || activeRampPhase == GainRampPhase.RAMPING_DOWN) {
+      startResumeGainRamp(deck)
+    } else {
+      if (!isCrossfading && deck.player.volume != 1f) {
+        deck.player.volume = 1f
+      }
+      deck.player.play()
+    }
+  }
+
+  private fun startPauseGainRamp(deck: PlaybackDeck) {
+    gainRampJob?.cancel()
+    val startGain = deck.player.volume.coerceIn(0f, 1f)
+    val durationMs =
+      PauseResumeGainRampMath.scaledDurationMs(
+        configuredDurationMs = latestSettings.pauseRampDurationMs,
+        currentGain = startGain,
+        targetGain = 0f,
+      )
+    if (durationMs <= 0L || startGain <= 0.01f) {
+      deck.player.volume = 0f
+      pausedViaSmoothRamp = true
+      activeRampPhase = GainRampPhase.IDLE
+      GainRampTelemetry.clear()
+      deck.player.pause()
+      return
+    }
+
+    activeRampPhase = GainRampPhase.RAMPING_DOWN
+    GainRampTelemetry.update(
+      GainRampStatus(
+        phase = GainRampPhase.RAMPING_DOWN,
+        currentGain = startGain,
+        targetDurationMs = durationMs.toInt(),
+      ),
+    )
+
+    gainRampJob =
+      serviceScope.launch {
+        val startMs = SystemClock.elapsedRealtime()
+        while (isActive && activeDeck === deck) {
+          val elapsed = SystemClock.elapsedRealtime() - startMs
+          val progress = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+          val gain = PauseResumeGainRampMath.interpolateGain(startGain, 0f, progress)
+          deck.player.volume = gain
+          GainRampTelemetry.update(
+            GainRampStatus(
+              phase = GainRampPhase.RAMPING_DOWN,
+              currentGain = gain,
+              targetDurationMs = durationMs.toInt(),
+            ),
+          )
+          if (progress >= 1f) break
+          delay(PauseResumeGainRampMath.FRAME_STEP_MS)
+        }
+        if (isActive && activeDeck === deck) {
+          deck.player.volume = 0f
+          pausedViaSmoothRamp = true
+          activeRampPhase = GainRampPhase.IDLE
+          gainRampJob = null
+          GainRampTelemetry.clear()
+          deck.player.pause()
+        }
+      }
+  }
+
+  private fun startResumeGainRamp(deck: PlaybackDeck) {
+    val priorPhase = activeRampPhase
+    gainRampJob?.cancel()
+
+    val startGain =
+      if (pausedViaSmoothRamp && !deck.player.playWhenReady) {
+        0f
+      } else if (priorPhase == GainRampPhase.RAMPING_DOWN) {
+        deck.player.volume.coerceIn(0f, 1f)
+      } else {
+        0f
+      }
+
+    pausedViaSmoothRamp = false
+    deck.player.volume = startGain
+    deck.player.play()
+
+    val durationMs =
+      PauseResumeGainRampMath.scaledDurationMs(
+        configuredDurationMs = latestSettings.resumeRampDurationMs,
+        currentGain = startGain,
+        targetGain = 1f,
+      )
+    if (durationMs <= 0L || startGain >= 0.99f) {
+      deck.player.volume = 1f
+      activeRampPhase = GainRampPhase.IDLE
+      gainRampJob = null
+      GainRampTelemetry.clear()
+      return
+    }
+
+    activeRampPhase = GainRampPhase.RAMPING_UP
+    GainRampTelemetry.update(
+      GainRampStatus(
+        phase = GainRampPhase.RAMPING_UP,
+        currentGain = startGain,
+        targetDurationMs = durationMs.toInt(),
+      ),
+    )
+
+    gainRampJob =
+      serviceScope.launch {
+        val startMs = SystemClock.elapsedRealtime()
+        while (isActive && activeDeck === deck && deck.player.playWhenReady) {
+          val elapsed = SystemClock.elapsedRealtime() - startMs
+          val progress = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+          val gain = PauseResumeGainRampMath.interpolateGain(startGain, 1f, progress)
+          deck.player.volume = gain
+          GainRampTelemetry.update(
+            GainRampStatus(
+              phase = GainRampPhase.RAMPING_UP,
+              currentGain = gain,
+              targetDurationMs = durationMs.toInt(),
+            ),
+          )
+          if (progress >= 1f) break
+          delay(PauseResumeGainRampMath.FRAME_STEP_MS)
+        }
+        if (isActive && activeDeck === deck) {
+          deck.player.volume = 1f
+          activeRampPhase = GainRampPhase.IDLE
+          gainRampJob = null
+          GainRampTelemetry.clear()
+        }
+      }
+  }
+
+  private fun cancelPauseResumeRamp(restoreVolume: Boolean) {
+    gainRampJob?.cancel()
+    gainRampJob = null
+    activeRampPhase = GainRampPhase.IDLE
+    GainRampTelemetry.clear()
+    if (restoreVolume && ::activeDeck.isInitialized && !isCrossfading) {
+      activeDeck.player.volume = 1f
+    }
   }
 
   override fun onCreate() {
@@ -167,7 +564,7 @@ class MacAmpPlaybackService : MediaSessionService() {
     deckB = createDeck(id = "deck_b", initialTelemetryActive = false)
     activeDeck = deckA
 
-    mediaSession = MediaSession.Builder(this, activeDeck.player).build()
+    mediaSession = MediaSession.Builder(this, activeDeck.sessionPlayer).build()
     registerReceiver(becomingNoisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
 
     val settingsStore = SettingsStore(this)
@@ -192,6 +589,14 @@ class MacAmpPlaybackService : MediaSessionService() {
         deckA.player.skipSilenceEnabled = settings.gaplessEnabled
         deckB.player.skipSilenceEnabled = settings.gaplessEnabled
 
+        if (!settings.pauseResumeFadeEnabled && isGainRamping) {
+          val wasRampingDown = activeRampPhase == GainRampPhase.RAMPING_DOWN
+          cancelPauseResumeRamp(restoreVolume = true)
+          if (wasRampingDown) {
+            activeDeck.player.pause()
+          }
+        }
+
         val transitionMode =
           GaplessPlaybackEngine.resolveTransitionMode(
             crossfadeEnabled = settings.crossfadeEnabled,
@@ -214,7 +619,7 @@ class MacAmpPlaybackService : MediaSessionService() {
     crossfadeMonitorJob =
       serviceScope.launch {
         while (isActive) {
-          if (!isCrossfading) {
+          if (!isCrossfading && !isGainRamping) {
             evaluateCrossfadeReadiness()
           }
           delay(80L)
@@ -234,7 +639,9 @@ class MacAmpPlaybackService : MediaSessionService() {
       )
 
     if (transitionMode == TransitionMode.NONE || !player.isPlaying) {
-      if (player.volume != 1f) player.volume = 1f
+      if (!isGainRamping && !pausedViaSmoothRamp && player.volume != 1f) {
+        player.volume = 1f
+      }
       if (preppedTargetKey != null && transitionMode == TransitionMode.NONE) {
         standby.player.stop()
         standby.player.clearMediaItems()
@@ -258,7 +665,9 @@ class MacAmpPlaybackService : MediaSessionService() {
         trackDurationMs = duration,
       )
     if (!hasNext || effectiveFadeMs <= 0L) {
-      if (player.volume != 1f) player.volume = 1f
+      if (!isGainRamping && !pausedViaSmoothRamp && player.volume != 1f) {
+        player.volume = 1f
+      }
       return
     }
 
@@ -337,6 +746,8 @@ class MacAmpPlaybackService : MediaSessionService() {
     toTitle: String,
     publishTelemetry: Boolean,
   ) {
+    cancelPauseResumeRamp(restoreVolume = false)
+    pausedViaSmoothRamp = false
     activeFadeJob?.cancel()
     isCrossfading = true
     preppedTargetKey = null
@@ -352,18 +763,30 @@ class MacAmpPlaybackService : MediaSessionService() {
     outgoing.fxManager.isTelemetryActive = false
     incoming.fxManager.isTelemetryActive = true
     activeDeck = incoming
+    incoming.player.currentMediaItem?.let { item ->
+      AudioStreamStatsTelemetry.resetForTrack(
+        trackId = item.mediaId,
+        uriString = item.localConfiguration?.uri?.toString(),
+      )
+      publishExoAudioFormat(incoming, incoming.player.audioFormat)
+      probeMetadataBitrateIfMissing(
+        trackId = item.mediaId,
+        uri = item.localConfiguration?.uri,
+        format = incoming.player.audioFormat,
+      )
+    }
     incoming.fxManager.attachToSession(incoming.player.audioSessionId)
     applyAudioFxToDeck(incoming, latestSettings)
     incoming.fxManager.publishTelemetry()
 
-    mediaSession?.setPlayer(incoming.player)
+    mediaSession?.setPlayer(incoming.sessionPlayer)
 
     activeFadeJob =
       serviceScope.launch {
-        val startMs = android.os.SystemClock.elapsedRealtime()
+        val startMs = SystemClock.elapsedRealtime()
         try {
           while (isActive) {
-            val elapsed = android.os.SystemClock.elapsedRealtime() - startMs
+            val elapsed = SystemClock.elapsedRealtime() - startMs
             val t = (elapsed.toFloat() / effectiveFadeMs.toFloat()).coerceIn(0f, 1f)
             outgoing.player.volume = CrossfadeMath.outgoingGain(t)
             incoming.player.volume = CrossfadeMath.incomingGain(t)
@@ -393,7 +816,7 @@ class MacAmpPlaybackService : MediaSessionService() {
       }
   }
 
-  private fun cancelActiveCrossfadeAndResetStandby() {
+  private fun cancelActiveCrossfadeAndResetStandby(restoreVolume: Boolean = true) {
     activeFadeJob?.cancel()
     activeFadeJob = null
     fadingOutDeck?.let { out ->
@@ -403,18 +826,19 @@ class MacAmpPlaybackService : MediaSessionService() {
       out.player.clearMediaItems()
     }
     fadingOutDeck = null
-    activeDeck.player.volume = 1f
+    if (restoreVolume) {
+      activeDeck.player.volume = 1f
+    }
     isCrossfading = false
     preppedTargetKey = null
     CrossfadeTelemetry.clear()
   }
 
   private fun applyAudioFxToDeck(deck: PlaybackDeck, settings: PlayerSettings) {
-    deck.fxManager.attachToSession(deck.player.audioSessionId)
-    deck.eqProcessor.updateEq(
-      enabled = settings.eqEnabled,
-      bands10 = settings.customBands10,
-    )
+    val isActiveOrReady = deck === activeDeck || deck.player.playbackState != Player.STATE_IDLE
+    if (isActiveOrReady) {
+      deck.fxManager.attachToSession(deck.player.audioSessionId)
+    }
     val auxEffectInfo =
       deck.fxManager.applySettings(
         enabled = settings.eqEnabled,
@@ -424,6 +848,12 @@ class MacAmpPlaybackService : MediaSessionService() {
         reverbIndex = settings.reverbIndex,
         useHardwareEq = false,
       )
+    deck.eqProcessor.updateEq(
+      enabled = settings.eqEnabled,
+      bands10 = settings.customBands10,
+      virtualizerStrength = if (deck.fxManager.hasHardwareVirtualizer) 0 else settings.virtualizer,
+      reverbIndex = if (deck.fxManager.hasHardwareReverb) 0 else settings.reverbIndex,
+    )
     if (auxEffectInfo.effectId != AuxEffectInfo.NO_AUX_EFFECT_ID) {
       deck.player.setAuxEffectInfo(auxEffectInfo)
     } else {
@@ -437,7 +867,10 @@ class MacAmpPlaybackService : MediaSessionService() {
     runCatching { unregisterReceiver(becomingNoisyReceiver) }
     crossfadeMonitorJob?.cancel()
     activeFadeJob?.cancel()
+    gainRampJob?.cancel()
     CrossfadeTelemetry.clear()
+    GainRampTelemetry.clear()
+    AudioStreamStatsTelemetry.clear()
     deckA.fxManager.release()
     deckB.fxManager.release()
     mediaSession?.run {

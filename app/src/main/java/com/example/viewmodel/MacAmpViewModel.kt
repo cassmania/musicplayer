@@ -10,6 +10,11 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.example.ai.AiAlbumArtRepository
+import com.example.ai.AlbumArtGenerationRequest
+import com.example.ai.AlbumArtStylePreset
+import com.example.ai.PlaceholderAiAlbumArtRepository
+import com.example.ai.TrackMetadataInspector
 import com.example.data.MacAmpDatabase
 import com.example.data.MusicRepository
 import com.example.data.SettingsStore
@@ -36,20 +41,28 @@ import com.example.ota.OtaCheckResult
 import com.example.ota.OtaUpdateManager
 import com.example.playback.AudioFxLiveBridge
 import com.example.playback.AudioFxTelemetry
+import com.example.playback.AudioStreamStats
+import com.example.playback.AudioStreamStatsTelemetry
 import com.example.playback.CrossfadeMath
 import com.example.playback.CrossfadeStatus
 import com.example.playback.CrossfadeTelemetry
+import com.example.playback.GainRampPhase
+import com.example.playback.GainRampStatus
+import com.example.playback.GainRampTelemetry
 import com.example.playback.GaplessPlaybackEngine
 import com.example.playback.LiveAudioFxParams
 import com.example.playback.MacAmpPlaybackService
 import com.example.playback.Media3AudioFxStatus
+import com.example.playback.PauseResumeGainRampMath
 import com.example.playback.QueueEntry
 import com.example.playback.QueueManager
 import com.example.playback.QueueState
 import com.example.rust.RustAudioBridge
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -60,6 +73,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 data class PlaybackUiState(
   val currentTrack: TrackItem? = null,
@@ -91,6 +105,32 @@ data class PlaybackUiState(
       }
 }
 
+sealed interface AiCoverArtState {
+  data object Idle : AiCoverArtState
+
+  data class Generating(
+    val trackId: String,
+    val trackTitle: String,
+    val batchIndex: Int? = null,
+    val batchTotal: Int? = null,
+  ) : AiCoverArtState
+
+  data class Success(
+    val trackId: String,
+    val trackTitle: String,
+    val prompt: String,
+    val artworkUri: String,
+    val isPlaceholder: Boolean,
+    val noticeEn: String,
+    val noticeKo: String,
+  ) : AiCoverArtState
+
+  data class Error(
+    val trackId: String?,
+    val message: String,
+  ) : AiCoverArtState
+}
+
 data class MacAmpUiState(
   val tracks: List<TrackItem> = emptyList(),
   val playlists: List<PlaylistItem> = emptyList(),
@@ -98,6 +138,7 @@ data class MacAmpUiState(
   val videos: List<VideoItem> = emptyList(),
   val skins: List<SkinThemeModel> = BuiltinCatalog.defaultSkins,
   val eqPresets: List<EqPresetModel> = RustAudioBridge.loadBuiltinPresets(),
+  val userEqPresets: List<EqPresetModel> = emptyList(),
   val settings: PlayerSettings = PlayerSettings(),
   val playback: PlaybackUiState = PlaybackUiState(),
   val selectedTab: LibraryTab = LibraryTab.FOR_YOU,
@@ -113,8 +154,12 @@ data class MacAmpUiState(
   val isScanning: Boolean = false,
   val snackbarMessage: String? = null,
   val lyricsState: LyricsState = LyricsState.Idle,
+  val aiCoverArtState: AiCoverArtState = AiCoverArtState.Idle,
+  val aiRequiresFirebaseSetup: Boolean = true,
   val audioFxStatus: Media3AudioFxStatus = Media3AudioFxStatus(),
   val crossfadeStatus: CrossfadeStatus = CrossfadeStatus(),
+  val gainRampStatus: GainRampStatus = GainRampStatus(),
+  val audioStreamStats: AudioStreamStats = AudioStreamStats(),
   val rustEngineBanner: String = RustAudioBridge.engineBanner(),
 ) {
   val activeSkin: SkinThemeModel
@@ -126,22 +171,11 @@ data class MacAmpUiState(
   val recentTracks: List<TrackItem>
     get() = tracks.sortedByDescending { it.lastPlayedAt }
 
-  val recentlyAddedTracks: List<TrackItem>
-    get() =
-      smartPlaylists.firstOrNull { it.ruleType == SmartPlaylistRuleType.RECENTLY_ADDED }?.tracks
-        ?: tracks.sortedWith(
-          compareByDescending<TrackItem> { LibrarySorter.effectiveDateAdded(it) }
-            .thenBy { it.title.lowercase() },
-        )
-
   val mostPlayedTracks: List<TrackItem>
-    get() =
-      smartPlaylists.firstOrNull { it.ruleType == SmartPlaylistRuleType.MOST_PLAYED }?.tracks
-        ?.takeIf { it.isNotEmpty() }
-        ?: tracks.sortedWith(
-          compareByDescending<TrackItem> { it.playCount }
-            .thenByDescending { it.lastPlayedAt },
-        )
+    get() = tracks.sortedByDescending { it.playCount }
+
+  val tracksMissingMetadata: List<TrackItem>
+    get() = tracks.filter { TrackMetadataInspector.needsAiArtwork(it) }
 
   val sortedFilteredTracks: List<TrackItem>
     get() = LibrarySorter.sortAndFilter(tracks, searchQuery, searchFilterScope, sortOrder, sortAscending)
@@ -155,6 +189,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   private val settingsStore = SettingsStore(application)
   private val repository = MusicRepository(application, db, settingsStore)
   private val lyricsRepository = LyricsRepository(db)
+  private val aiAlbumArtRepository: AiAlbumArtRepository = PlaceholderAiAlbumArtRepository()
   val otaManager = OtaUpdateManager(application, db, settingsStore)
 
   private val builtinPresets = RustAudioBridge.loadBuiltinPresets()
@@ -164,11 +199,13 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   private val otaFlow = MutableStateFlow<OtaCheckResult?>(null)
   private val loadingFlagsFlow = MutableStateFlow(LoadingFlags())
   private val lyricsFlow = MutableStateFlow<LyricsState>(LyricsState.Idle)
+  private val aiCoverArtFlow = MutableStateFlow<AiCoverArtState>(AiCoverArtState.Idle)
 
   private var controllerFuture: ListenableFuture<MediaController>? = null
   private var mediaController: MediaController? = null
   private var sleepTimerJob: Job? = null
   private var lyricsFetchJob: Job? = null
+  private var aiCoverJob: Job? = null
   private var eqPersistJob: Job? = null
   private var pendingPlayRequest: Triple<List<TrackItem>, Int, Boolean>? = null
   private var hasAutoStarted = false
@@ -196,9 +233,11 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       },
       repository.videosFlow,
       repository.otaThemesFlow,
-      repository.otaPresetsFlow,
-    ) { tracks, (playlists, smartPlaylists), videos, otaThemes, otaPresets ->
-      LibraryBundle(tracks, playlists, smartPlaylists, videos, otaThemes, otaPresets)
+      combine(repository.otaPresetsFlow, repository.userEqPresetsFlow) { otaPresets, userEqPresets ->
+        otaPresets to userEqPresets
+      },
+    ) { tracks, (playlists, smartPlaylists), videos, otaThemes, (otaPresets, userEqPresets) ->
+      LibraryBundle(tracks, playlists, smartPlaylists, videos, otaThemes, otaPresets, userEqPresets)
     }
 
   private data class LibraryBundle(
@@ -208,14 +247,16 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     val videos: List<VideoItem>,
     val otaThemes: List<SkinThemeModel>,
     val otaPresets: List<EqPresetModel>,
+    val userEqPresets: List<EqPresetModel>,
   )
 
   private data class AuxiliaryState(
     val ota: OtaCheckResult?,
     val flags: LoadingFlags,
-    val lyrics: LyricsState,
+    val lyricsAndAi: Pair<LyricsState, AiCoverArtState>,
     val audioFx: Media3AudioFxStatus,
-    val crossfade: CrossfadeStatus,
+    val transitions: Pair<CrossfadeStatus, GainRampStatus>,
+    val streamStats: AudioStreamStats,
   )
 
   private val effectiveSettingsFlow =
@@ -241,11 +282,11 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       combine(
         otaFlow,
         loadingFlagsFlow,
-        lyricsFlow,
-        AudioFxTelemetry.status,
-        CrossfadeTelemetry.status,
-      ) { ota, flags, lyrics, audioFx, crossfade ->
-        AuxiliaryState(ota, flags, lyrics, audioFx, crossfade)
+        combine(lyricsFlow, aiCoverArtFlow) { lyrics, aiArt -> lyrics to aiArt },
+        combine(AudioFxTelemetry.status, AudioStreamStatsTelemetry.status) { fx, stream -> fx to stream },
+        combine(CrossfadeTelemetry.status, GainRampTelemetry.status) { xfade, ramp -> xfade to ramp },
+      ) { ota, flags, lyricsAndAi, (audioFx, streamStats), transitions ->
+        AuxiliaryState(ota, flags, lyricsAndAi, audioFx, transitions, streamStats)
       },
     ) { lib, settings, playback, nav, aux ->
       val tracksById = lib.tracks.associateBy { it.id }
@@ -254,6 +295,13 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       val current =
         playback.currentTrack?.let { cur -> tracksById[cur.id] ?: cur }
           ?: lib.tracks.firstOrNull()
+      val gainRamp = aux.transitions.second
+      val effectiveIsPlaying =
+        when (gainRamp.phase) {
+          GainRampPhase.RAMPING_DOWN -> false
+          GainRampPhase.RAMPING_UP -> true
+          GainRampPhase.IDLE -> playback.isPlaying
+        }
       MacAmpUiState(
         tracks = lib.tracks,
         playlists = lib.playlists,
@@ -261,6 +309,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         videos = lib.videos,
         skins = BuiltinCatalog.defaultSkins + lib.otaThemes,
         eqPresets = builtinPresets + lib.otaPresets,
+        userEqPresets = lib.userEqPresets,
         settings = settings,
         playback =
           playback.copy(
@@ -268,6 +317,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
             queueEntries = refreshedEntries,
             unshuffledQueueEntries = refreshedUnshuffled,
             queue = refreshedEntries.map { it.track },
+            isPlaying = effectiveIsPlaying,
           ),
         selectedTab = nav.selectedTab,
         sortOrder = settings.librarySortOrder,
@@ -281,9 +331,13 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         isCheckingOta = aux.flags.isCheckingOta,
         isScanning = aux.flags.isScanning,
         snackbarMessage = aux.flags.snackbarMessage,
-        lyricsState = aux.lyrics,
+        lyricsState = aux.lyricsAndAi.first,
+        aiCoverArtState = aux.lyricsAndAi.second,
+        aiRequiresFirebaseSetup = aiAlbumArtRepository.requiresFirebaseSetup,
         audioFxStatus = aux.audioFx,
-        crossfadeStatus = aux.crossfade,
+        crossfadeStatus = aux.transitions.first,
+        gainRampStatus = gainRamp,
+        audioStreamStats = aux.streamStats,
       )
     }.stateIn(
       scope = viewModelScope,
@@ -760,7 +814,11 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       playTracks(list, idx)
       return
     }
-    if (controller.isPlaying) controller.pause() else controller.play()
+    when (GainRampTelemetry.status.value.phase) {
+      GainRampPhase.RAMPING_DOWN -> controller.play()
+      GainRampPhase.RAMPING_UP -> controller.pause()
+      GainRampPhase.IDLE -> if (controller.isPlaying) controller.pause() else controller.play()
+    }
   }
 
   fun skipNext() {
@@ -1110,13 +1168,108 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       LiveAudioFxParams(
         eqEnabled = true,
         activeEqPresetId = preset.id,
-        is10BandMode = s.is10BandMode,
+        is10BandMode = if (preset.isUserCustom) preset.is10BandPreferred else s.is10BandMode,
         bands10 = preset.bands10,
         bassBoost = preset.bassBoost,
         virtualizer = preset.virtualizer,
         reverbIndex = preset.reverbIndex,
       ),
     )
+  }
+
+  fun saveCurrentAsEqPreset(name: String, overwriteId: String? = null) {
+    val s = uiState.value.settings
+    val isEn = s.language == LanguageMode.EN
+    viewModelScope.launch {
+      val saved =
+        repository.saveUserEqPreset(
+          name = name,
+          bands10 = s.customBands10,
+          bassBoost = s.bassBoost,
+          virtualizer = s.virtualizer,
+          reverbIndex = s.reverbIndex,
+          is10BandMode = s.is10BandMode,
+          existingId = overwriteId,
+        )
+      commitLiveAndPersistEq(
+        LiveAudioFxParams(
+          eqEnabled = true,
+          activeEqPresetId = saved.id,
+          is10BandMode = saved.is10BandPreferred,
+          bands10 = saved.bands10,
+          bassBoost = saved.bassBoost,
+          virtualizer = saved.virtualizer,
+          reverbIndex = saved.reverbIndex,
+        ),
+      )
+      showMessage(
+        if (overwriteId != null) {
+          if (isEn) "Updated profile '${saved.nameEn}'" else "'${saved.nameKo}' 프로필이 업데이트되었습니다"
+        } else {
+          if (isEn) "Saved EQ profile '${saved.nameEn}'" else "'${saved.nameKo}' EQ 프로필이 저장되었습니다"
+        },
+      )
+    }
+  }
+
+  fun duplicatePresetToUserProfile(source: EqPresetModel, name: String) {
+    val s = uiState.value.settings
+    val isEn = s.language == LanguageMode.EN
+    viewModelScope.launch {
+      val saved =
+        repository.saveUserEqPreset(
+          name = name,
+          bands10 = source.bands10,
+          bassBoost = source.bassBoost,
+          virtualizer = source.virtualizer,
+          reverbIndex = source.reverbIndex,
+          is10BandMode = if (source.isUserCustom) source.is10BandPreferred else s.is10BandMode,
+        )
+      commitLiveAndPersistEq(
+        LiveAudioFxParams(
+          eqEnabled = true,
+          activeEqPresetId = saved.id,
+          is10BandMode = saved.is10BandPreferred,
+          bands10 = saved.bands10,
+          bassBoost = saved.bassBoost,
+          virtualizer = saved.virtualizer,
+          reverbIndex = saved.reverbIndex,
+        ),
+      )
+      showMessage(if (isEn) "Cloned to '${saved.nameEn}'" else "'${saved.nameKo}' 프로필로 복사했습니다")
+    }
+  }
+
+  fun renameUserEqPreset(presetId: String, newName: String) {
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    viewModelScope.launch {
+      val ok = repository.renameUserEqPreset(presetId, newName)
+      if (ok) {
+        showMessage(if (isEn) "Renamed EQ profile" else "EQ 프로필 이름을 변경했습니다")
+      }
+    }
+  }
+
+  fun deleteUserEqPreset(presetId: String) {
+    val s = uiState.value.settings
+    val isEn = s.language == LanguageMode.EN
+    viewModelScope.launch {
+      repository.deleteUserEqPreset(presetId)
+      if (s.activeEqPresetId == presetId) {
+        commitLiveAndPersistEq(
+          LiveAudioFxParams(
+            eqEnabled = s.eqEnabled,
+            activeEqPresetId = "custom",
+            is10BandMode = s.is10BandMode,
+            bands10 = s.customBands10,
+            bassBoost = s.bassBoost,
+            virtualizer = s.virtualizer,
+            reverbIndex = s.reverbIndex,
+          ),
+        )
+      }
+      showMessage(if (isEn) "Deleted EQ profile" else "EQ 프로필을 삭제했습니다")
+    }
   }
 
   fun toggleBandMode(is10Band: Boolean) =
@@ -1245,6 +1398,20 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     )
   }
 
+  fun setPauseResumeFade(
+    enabled: Boolean,
+    pauseDurationMs: Int? = null,
+    resumeDurationMs: Int? = null,
+  ) {
+    viewModelScope.launch {
+      settingsStore.setPauseResumeFade(
+        enabled = enabled,
+        pauseDurationMs = pauseDurationMs?.let(PauseResumeGainRampMath::clampDurationMs),
+        resumeDurationMs = resumeDurationMs?.let(PauseResumeGainRampMath::clampDurationMs),
+      )
+    }
+  }
+
   private fun refreshUpcomingQueueClipping(gaplessEnabled: Boolean) {
     val controller = mediaController ?: return
     if (!controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return
@@ -1323,6 +1490,176 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       val ok = repository.importBackupFromUri(uri)
       showMessage(if (ok) "백업 데이터 복원 완료" else "유효한 백업 JSON 파일이 아닙니다")
+    }
+  }
+
+  fun generateAiAlbumArt(
+    track: TrackItem,
+    style: AlbumArtStylePreset = AlbumArtStylePreset.AUTO,
+    titleOverride: String? = null,
+    artistOverride: String? = null,
+    albumOverride: String? = null,
+    genreOverride: String? = null,
+  ) {
+    val effectiveTitle = titleOverride?.trim()?.takeIf { it.isNotEmpty() } ?: track.title
+    val effectiveArtist = artistOverride?.trim()?.takeIf { it.isNotEmpty() } ?: track.artist
+    val effectiveAlbum = albumOverride?.trim()?.takeIf { it.isNotEmpty() } ?: track.album
+    val effectiveGenre = genreOverride?.trim()?.takeIf { it.isNotEmpty() } ?: track.genre
+
+    aiCoverJob?.cancel()
+    aiCoverJob =
+      viewModelScope.launch {
+        aiCoverArtFlow.value =
+          AiCoverArtState.Generating(
+            trackId = track.id,
+            trackTitle = effectiveTitle,
+          )
+        try {
+          if (
+            effectiveTitle != track.title ||
+              effectiveArtist != track.artist ||
+              effectiveAlbum != track.album ||
+              effectiveGenre != track.genre
+          ) {
+            repository.updateTrackTags(
+              trackId = track.id,
+              title = effectiveTitle,
+              artist = effectiveArtist,
+              album = effectiveAlbum,
+              genre = effectiveGenre,
+            )
+          }
+
+          val issues = TrackMetadataInspector.inspectMissingMetadata(track)
+          val result =
+            withTimeout(60_000L) {
+              aiAlbumArtRepository.generateAlbumArt(
+                AlbumArtGenerationRequest(
+                  trackId = track.id,
+                  title = effectiveTitle,
+                  artist = effectiveArtist,
+                  album = effectiveAlbum,
+                  genre = effectiveGenre,
+                  style = style,
+                  missingIssues = issues,
+                ),
+              )
+            }
+          val savedUri = repository.saveGeneratedAlbumArt(track.id, result.bitmap)
+          aiCoverArtFlow.value =
+            AiCoverArtState.Success(
+              trackId = track.id,
+              trackTitle = effectiveTitle,
+              prompt = result.prompt,
+              artworkUri = savedUri,
+              isPlaceholder = result.isPlaceholder,
+              noticeEn = result.noticeEn,
+              noticeKo = result.noticeKo,
+            )
+          val isEn = uiState.value.settings.language == LanguageMode.EN
+          showMessage(
+            if (isEn) "Generated sample cover for \"$effectiveTitle\" (Firebase required for Gemini)"
+            else "\"$effectiveTitle\" 샘플 AI 커버 생성 완료 (Gemini 연동 시 Firebase 필요)",
+          )
+        } catch (e: TimeoutCancellationException) {
+          aiCoverArtFlow.value =
+            AiCoverArtState.Error(track.id, "Album art generation timed out after 60 seconds.")
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          aiCoverArtFlow.value =
+            AiCoverArtState.Error(track.id, e.localizedMessage ?: "Failed to generate album art.")
+        }
+      }
+  }
+
+  fun generateAllMissingAlbumArt(style: AlbumArtStylePreset = AlbumArtStylePreset.AUTO) {
+    val targets = uiState.value.tracks.filter { TrackMetadataInspector.needsAiArtwork(it) }
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    if (targets.isEmpty()) {
+      showMessage(if (isEn) "All tracks already have artwork and metadata" else "모든 곡에 이미 앨범 아트와 메타데이터가 있습니다")
+      return
+    }
+    aiCoverJob?.cancel()
+    aiCoverJob =
+      viewModelScope.launch {
+        try {
+          var lastResult: AiCoverArtState.Success? = null
+          targets.forEachIndexed { index, track ->
+            aiCoverArtFlow.value =
+              AiCoverArtState.Generating(
+                trackId = track.id,
+                trackTitle = track.title,
+                batchIndex = index + 1,
+                batchTotal = targets.size,
+              )
+            val result =
+              withTimeout(60_000L) {
+                aiAlbumArtRepository.generateAlbumArt(
+                  AlbumArtGenerationRequest(
+                    trackId = track.id,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    genre = track.genre,
+                    style = style,
+                    missingIssues = TrackMetadataInspector.inspectMissingMetadata(track),
+                  ),
+                )
+              }
+            val savedUri = repository.saveGeneratedAlbumArt(track.id, result.bitmap)
+            lastResult =
+              AiCoverArtState.Success(
+                trackId = track.id,
+                trackTitle = track.title,
+                prompt = result.prompt,
+                artworkUri = savedUri,
+                isPlaceholder = result.isPlaceholder,
+                noticeEn = result.noticeEn,
+                noticeKo = result.noticeKo,
+              )
+          }
+          if (lastResult != null) {
+            aiCoverArtFlow.value = lastResult!!
+          }
+          showMessage(
+            if (isEn) "Generated sample covers for ${targets.size} tracks"
+            else "${targets.size}개 트랙의 샘플 AI 커버 생성 완료",
+          )
+        } catch (e: TimeoutCancellationException) {
+          aiCoverArtFlow.value =
+            AiCoverArtState.Error(null, "Batch album art generation timed out.")
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          aiCoverArtFlow.value =
+            AiCoverArtState.Error(null, e.localizedMessage ?: "Batch generation failed.")
+        }
+      }
+  }
+
+  fun clearAiAlbumArt(trackId: String) {
+    viewModelScope.launch {
+      repository.clearGeneratedAlbumArt(trackId)
+      if ((aiCoverArtFlow.value as? AiCoverArtState.Success)?.trackId == trackId) {
+        aiCoverArtFlow.value = AiCoverArtState.Idle
+      }
+      val isEn = uiState.value.settings.language == LanguageMode.EN
+      showMessage(if (isEn) "Reverted AI album artwork" else "AI 생성 앨범 아트를 초기화했습니다")
+    }
+  }
+
+  fun saveTrackMetadataTags(
+    trackId: String,
+    title: String,
+    artist: String,
+    album: String,
+    genre: String,
+  ) {
+    viewModelScope.launch {
+      repository.updateTrackTags(trackId, title, artist, album, genre)
+      val isEn = uiState.value.settings.language == LanguageMode.EN
+      showMessage(if (isEn) "Saved track metadata tags" else "트랙 메타데이터 태그가 저장되었습니다")
     }
   }
 

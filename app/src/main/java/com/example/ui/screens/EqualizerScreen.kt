@@ -84,6 +84,9 @@ import com.example.model.LanguageMode
 import com.example.model.ReverbPreset
 import com.example.playback.Media3AudioFxStatus
 import com.example.rust.RustAudioBridge
+import com.example.ui.components.EqPresetManagerSheet
+import com.example.ui.components.EqProfileActionBar
+import com.example.ui.components.SaveEqProfileDialog
 import com.example.ui.components.SquircleShapeLarge
 import com.example.ui.components.SquircleShapeMedium
 import com.example.ui.components.SubScreenTopBar
@@ -107,6 +110,10 @@ fun EqualizerScreen(
   onReverbChange: (Int) -> Unit,
   onBassBoostChange: (Int) -> Unit,
   onVirtualizerChange: (Int) -> Unit,
+  onSaveUserPreset: (String, String?) -> Unit = { _, _ -> },
+  onRenameUserPreset: (String, String) -> Unit = { _, _ -> },
+  onDeleteUserPreset: (String) -> Unit = {},
+  onDuplicatePresetToUser: (EqPresetModel, String) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   val isEn = state.settings.language == LanguageMode.EN
@@ -115,6 +122,10 @@ fun EqualizerScreen(
   val accentColor = skin.accent
   var showReverbMenu by remember { mutableStateOf(false) }
   var useHorizontalSliders by remember { mutableStateOf(false) }
+  var showPresetManagerSheet by remember { mutableStateOf(false) }
+  var showCreateProfileDialog by remember { mutableStateOf(false) }
+  var renameTargetPreset by remember { mutableStateOf<EqPresetModel?>(null) }
+  var cloneSourcePreset by remember { mutableStateOf<EqPresetModel?>(null) }
 
   val presetsRow1 = remember(state.eqPresets) {
     state.eqPresets.filterIndexed { index, _ -> index % 2 == 0 }
@@ -123,9 +134,13 @@ fun EqualizerScreen(
     state.eqPresets.filterIndexed { index, _ -> index % 2 == 1 }
   }
 
+  val activeUserPreset =
+    remember(state.userEqPresets, s.activeEqPresetId) {
+      state.userEqPresets.firstOrNull { it.id == s.activeEqPresetId }
+    }
   val activePreset =
-    remember(state.eqPresets, s.activeEqPresetId) {
-      state.eqPresets.firstOrNull { it.id == s.activeEqPresetId }
+    remember(state.userEqPresets, state.eqPresets, s.activeEqPresetId) {
+      activeUserPreset ?: state.eqPresets.firstOrNull { it.id == s.activeEqPresetId }
     }
   val activePresetLabel =
     when {
@@ -197,6 +212,49 @@ fun EqualizerScreen(
       isEn = isEn,
       modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
     )
+
+    Spacer(Modifier.height(10.dp))
+
+    EqProfileActionBar(
+      userProfileCount = state.userEqPresets.size,
+      activeUserPreset = activeUserPreset,
+      accentColor = accentColor,
+      glassSurface = skin.glassSurface,
+      glassBorder = skin.glassBorder,
+      isEn = isEn,
+      onSaveNewClick = { showCreateProfileDialog = true },
+      onOverwriteActiveClick = { target ->
+        onSaveUserPreset(if (isEn) target.nameEn else target.nameKo, target.id)
+      },
+      onManageClick = { showPresetManagerSheet = true },
+      modifier = Modifier.padding(horizontal = 16.dp),
+    )
+
+    if (state.userEqPresets.isNotEmpty()) {
+      Spacer(Modifier.height(10.dp))
+      val userRowScroll = rememberScrollState()
+      Row(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .horizontalScroll(userRowScroll)
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        state.userEqPresets.forEach { userPreset ->
+          PresetChip(
+            label = if (isEn) userPreset.nameEn else userPreset.nameKo,
+            selected = s.activeEqPresetId == userPreset.id,
+            accentColor = accentColor,
+            glassElevated = skin.glassElevated,
+            glassBorder = accentColor.copy(alpha = 0.42f),
+            onClick = { onSelectPreset(userPreset) },
+            modifier = Modifier.testTag("eq_user_preset_chip_${userPreset.id}"),
+          )
+        }
+      }
+    }
 
     Spacer(Modifier.height(10.dp))
 
@@ -473,11 +531,14 @@ fun EqualizerScreen(
           )
           Text(
             text =
-              if (state.audioFxStatus.auxEffectId != AuxEffectInfo.NO_AUX_EFFECT_ID) {
-                if (isEn) "Attached to Media3 Aux #${state.audioFxStatus.auxEffectId}"
-                else "Media3 AuxEffect #${state.audioFxStatus.auxEffectId} 연결됨"
-              } else {
-                if (isEn) "Bypassed" else "비활성"
+              when {
+                state.audioFxStatus.auxEffectId != AuxEffectInfo.NO_AUX_EFFECT_ID ->
+                  if (isEn) "Attached to Media3 Aux #${state.audioFxStatus.auxEffectId}"
+                  else "Media3 AuxEffect #${state.audioFxStatus.auxEffectId} 연결됨"
+                state.audioFxStatus.softwareReverbActive ->
+                  if (isEn) "Media3 PCM Spatial DSP" else "Media3 PCM 공간 DSP"
+                else ->
+                  if (isEn) "Bypassed" else "비활성"
               },
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
@@ -556,6 +617,78 @@ fun EqualizerScreen(
       modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
     )
     Spacer(Modifier.height(16.dp))
+  }
+
+  if (showPresetManagerSheet) {
+    EqPresetManagerSheet(
+      userPresets = state.userEqPresets,
+      builtinPresets = state.eqPresets,
+      activePresetId = s.activeEqPresetId,
+      accentColor = accentColor,
+      glassSurface = skin.glassSurface,
+      glassBorder = skin.glassBorder,
+      isEn = isEn,
+      onDismiss = { showPresetManagerSheet = false },
+      onApplyPreset = { preset ->
+        onSelectPreset(preset)
+      },
+      onRequestCreateNew = { showCreateProfileDialog = true },
+      onOverwriteUserPreset = { preset ->
+        onSaveUserPreset(if (isEn) preset.nameEn else preset.nameKo, preset.id)
+      },
+      onRequestRename = { preset -> renameTargetPreset = preset },
+      onDeleteUserPreset = { preset -> onDeleteUserPreset(preset.id) },
+      onRequestDuplicateBuiltin = { template -> cloneSourcePreset = template },
+    )
+  }
+
+  if (showCreateProfileDialog) {
+    val suggested =
+      if (isEn) "Custom EQ ${state.userEqPresets.size + 1}"
+      else "내 EQ 프로필 ${state.userEqPresets.size + 1}"
+    SaveEqProfileDialog(
+      title = if (isEn) "Save EQ Profile" else "새 EQ 프로필 저장",
+      confirmLabel = if (isEn) "Save" else "저장",
+      initialName = suggested,
+      accentColor = accentColor,
+      isEn = isEn,
+      onDismiss = { showCreateProfileDialog = false },
+      onConfirm = { cleanName ->
+        onSaveUserPreset(cleanName, null)
+        showCreateProfileDialog = false
+      },
+    )
+  }
+
+  renameTargetPreset?.let { target ->
+    SaveEqProfileDialog(
+      title = if (isEn) "Rename EQ Profile" else "EQ 프로필 이름 변경",
+      confirmLabel = if (isEn) "Rename" else "변경",
+      initialName = if (isEn) target.nameEn else target.nameKo,
+      accentColor = accentColor,
+      isEn = isEn,
+      onDismiss = { renameTargetPreset = null },
+      onConfirm = { newName ->
+        onRenameUserPreset(target.id, newName)
+        renameTargetPreset = null
+      },
+    )
+  }
+
+  cloneSourcePreset?.let { template ->
+    val templateLabel = if (isEn) template.nameEn else template.nameKo
+    SaveEqProfileDialog(
+      title = if (isEn) "Clone '$templateLabel'" else "'$templateLabel' 복제 저장",
+      confirmLabel = if (isEn) "Clone" else "복제",
+      initialName = if (isEn) "$templateLabel Custom" else "$templateLabel 맞춤",
+      accentColor = accentColor,
+      isEn = isEn,
+      onDismiss = { cloneSourcePreset = null },
+      onConfirm = { customName ->
+        onDuplicatePresetToUser(template, customName)
+        cloneSourcePreset = null
+      },
+    )
   }
 }
 

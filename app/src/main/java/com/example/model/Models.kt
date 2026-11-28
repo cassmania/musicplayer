@@ -78,6 +78,7 @@ data class TrackItem(
   val dateAdded: Long = 0L,
   @DrawableRes val fallbackArtRes: Int = R.drawable.img_album_midnight,
   val artworkUri: String? = null,
+  val isAiGeneratedArt: Boolean = false,
 )
 
 enum class SearchFilterScope(val labelKo: String, val labelEn: String) {
@@ -267,11 +268,11 @@ data class PlaylistItem(
 )
 
 enum class SmartPlaylistRuleType(val labelKo: String, val labelEn: String) {
-  MOST_PLAYED("최다 재생", "Most Played"),
-  RECENTLY_ADDED("최근 추가", "Recently Added"),
   PLAY_FREQUENCY("재생 빈도", "Play Frequency"),
   ARTIST_POPULARITY("아티스트 인기도", "Artist Popularity"),
   GENRE("장르", "Genre"),
+  MOST_PLAYED("최다 재생", "Most Played"),
+  RECENTLY_ADDED("최근 추가", "Recently Added"),
 }
 
 data class SmartPlaylistItem(
@@ -343,6 +344,9 @@ data class EqPresetModel(
   val virtualizer: Int = 300,
   val reverbIndex: Int = 0,
   val isOta: Boolean = false,
+  val isUserCustom: Boolean = false,
+  val is10BandPreferred: Boolean = true,
+  val updatedAt: Long = 0L,
 )
 
 @Serializable
@@ -411,6 +415,9 @@ data class PlayerSettings(
   val crossfadeEnabled: Boolean = false,
   val crossfadeDurationMs: Int = 4000,
   val gaplessEnabled: Boolean = true,
+  val pauseResumeFadeEnabled: Boolean = true,
+  val pauseRampDurationMs: Int = 320,
+  val resumeRampDurationMs: Int = 280,
   val shakeToSkipEnabled: Boolean = true,
   val pauseOnDisconnect: Boolean = true,
   val notificationsEnabled: Boolean = true,

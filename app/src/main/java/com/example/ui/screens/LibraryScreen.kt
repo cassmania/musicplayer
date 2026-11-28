@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FiberNew
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
@@ -55,7 +54,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -79,7 +77,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -138,6 +135,7 @@ fun LibraryScreen(
   onShareTrack: (TrackItem) -> Unit,
   onToggleMultiSelect: () -> Unit,
   onToggleTrackSelect: (String) -> Unit,
+  onOpenAiCoverStudio: (String?) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val isEn = state.settings.language == LanguageMode.EN
@@ -286,17 +284,10 @@ fun LibraryScreen(
             isEn = isEn,
             onPlayTracks = onPlayTracks,
             onOpenCollection = onOpenCollection,
-            onOpenSmartPlaylist = { smart ->
-              val title = if (isEn) smart.titleEn else smart.titleKo
-              val showPlays =
-                smart.ruleType == SmartPlaylistRuleType.MOST_PLAYED ||
-                  smart.ruleType == SmartPlaylistRuleType.PLAY_FREQUENCY ||
-                  smart.ruleType == SmartPlaylistRuleType.ARTIST_POPULARITY
-              onOpenCollection(title, smart.tracks, showPlays)
-            },
             onOpenRecap = onOpenRecap,
             onPickAudioFiles = onPickAudioFiles,
             onPickVaultFolder = onPickVaultFolder,
+            onOpenAiCoverStudio = onOpenAiCoverStudio,
           )
         }
       LibraryTab.SONGS ->
@@ -321,11 +312,7 @@ fun LibraryScreen(
           onAutoGenerateSmartPlaylists = onAutoGenerateSmartPlaylists,
           onOpenSmartPlaylist = { smart ->
             val title = if (isEn) smart.titleEn else smart.titleKo
-            val showPlays =
-              smart.ruleType == SmartPlaylistRuleType.MOST_PLAYED ||
-                smart.ruleType == SmartPlaylistRuleType.PLAY_FREQUENCY ||
-                smart.ruleType == SmartPlaylistRuleType.ARTIST_POPULARITY
-            onOpenCollection(title, smart.tracks, showPlays)
+            onOpenCollection(title, smart.tracks, smart.ruleType != SmartPlaylistRuleType.GENRE)
           },
           onPlaySmartPlaylist = { smart ->
             if (smart.tracks.isNotEmpty()) {
@@ -412,6 +399,10 @@ fun LibraryScreen(
         onShareTrack(track)
         contextTrack = null
       },
+      onGenerateAiCover = {
+        contextTrack = null
+        onOpenAiCoverStudio(track.id)
+      },
     )
   }
 
@@ -445,17 +436,16 @@ private fun ForYouContent(
   isEn: Boolean,
   onPlayTracks: (List<TrackItem>, Int, Boolean) -> Unit,
   onOpenCollection: (String, List<TrackItem>, Boolean) -> Unit,
-  onOpenSmartPlaylist: (SmartPlaylistItem) -> Unit,
   onOpenRecap: () -> Unit,
   onPickAudioFiles: () -> Unit,
   onPickVaultFolder: () -> Unit,
+  onOpenAiCoverStudio: (String?) -> Unit,
 ) {
   val skin = LocalMacAmpSkin.current
   val featured = state.tracks.take(8)
   val favorites = state.favoriteTracks.ifEmpty { state.tracks }
   val recent = state.recentTracks
   val mostPlayed = state.mostPlayedTracks
-  val recentlyAdded = state.recentlyAddedTracks
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -566,124 +556,64 @@ private fun ForYouContent(
       }
     }
 
-    if (state.smartPlaylists.isNotEmpty()) {
-      item {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          SectionHeaderRow(
-            title = if (isEn) "Auto-Generated Playlists" else "자동 생성 재생목록",
-            onHeaderClick = {
-              state.smartPlaylists.firstOrNull()?.let(onOpenSmartPlaylist)
-            },
+    // AI Album Art Generator Card for tracks missing cover art or metadata
+    item {
+      val missingCount = state.tracksMissingMetadata.size
+      Row(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(SquircleShapeMedium)
+            .background(skin.accent.copy(alpha = 0.14f))
+            .border(0.9.dp, skin.accent.copy(alpha = 0.42f), SquircleShapeMedium)
+            .clickable { onOpenAiCoverStudio(state.tracksMissingMetadata.firstOrNull()?.id) }
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("for_you_ai_cover_studio_card"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Box(
+          modifier =
+            Modifier
+              .size(40.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(skin.accent.copy(alpha = 0.24f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.AutoAwesome,
+            contentDescription = if (isEn) "AI Album Cover Studio" else "AI 앨범 커버 스튜디오",
+            tint = skin.accent,
+            modifier = Modifier.size(22.dp),
           )
-          LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.testTag("auto_generated_playlists_row"),
-          ) {
-            items(state.smartPlaylists, key = { it.id }) { smart ->
-              val cardTitle = if (isEn) smart.titleEn else smart.titleKo
-              val cardSubtitle = if (isEn) smart.subtitleEn else smart.subtitleKo
-              val ruleIcon =
-                when (smart.ruleType) {
-                  SmartPlaylistRuleType.MOST_PLAYED -> Icons.Rounded.Whatshot
-                  SmartPlaylistRuleType.RECENTLY_ADDED -> Icons.Rounded.FiberNew
-                  SmartPlaylistRuleType.PLAY_FREQUENCY -> Icons.AutoMirrored.Rounded.TrendingUp
-                  SmartPlaylistRuleType.ARTIST_POPULARITY -> Icons.Rounded.Star
-                  SmartPlaylistRuleType.GENRE -> Icons.Rounded.MusicNote
-                }
-              Column(
-                modifier =
-                  Modifier
-                    .width(214.dp)
-                    .clip(SquircleShapeLarge)
-                    .background(
-                      Brush.linearGradient(
-                        listOf(
-                          skin.accent.copy(alpha = 0.22f),
-                          Color.White.copy(alpha = 0.06f),
-                        ),
-                      ),
-                    )
-                    .border(0.8.dp, skin.accent.copy(alpha = 0.35f), SquircleShapeLarge)
-                    .clickable { onOpenSmartPlaylist(smart) }
-                    .padding(12.dp)
-                    .testTag("for_you_smart_card_${smart.id}"),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-              ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                  Box {
-                    SquircleArtwork(track = smart.tracks.firstOrNull(), size = 50.dp, cornerRadius = 12.dp)
-                    Box(
-                      modifier =
-                        Modifier
-                          .align(Alignment.BottomEnd)
-                          .size(20.dp)
-                          .clip(CircleShape)
-                          .background(skin.accent),
-                      contentAlignment = Alignment.Center,
-                    ) {
-                      Icon(
-                        imageVector = ruleIcon,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(12.dp),
-                      )
-                    }
-                  }
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = cardTitle,
-                      style = MaterialTheme.typography.titleMedium,
-                      fontWeight = FontWeight.SemiBold,
-                      color = TextPrimary,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                      text = cardSubtitle,
-                      style = MaterialTheme.typography.bodySmall,
-                      color = TextSecondary,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-                }
-                if (smart.tracks.isNotEmpty()) {
-                  Row(
-                    modifier =
-                      Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.1f))
-                        .clickable { onPlayTracks(smart.tracks, 0, false) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .testTag("for_you_smart_play_${smart.id}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                  ) {
-                    Icon(
-                      imageVector = Icons.Rounded.PlayArrow,
-                      contentDescription = if (isEn) "Play $cardTitle" else "$cardTitle 재생",
-                      tint = skin.accent,
-                      modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                      text = if (isEn) "Play Mix" else "믹스 재생",
-                      style = MaterialTheme.typography.labelLarge,
-                      color = TextPrimary,
-                      maxLines = 1,
-                    )
-                  }
-                }
-              }
-            }
-          }
         }
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = if (isEn) "AI Album Art Studio" else "AI 앨범 커버 스튜디오",
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+          )
+          Text(
+            text =
+              if (missingCount > 0) {
+                if (isEn) "$missingCount tracks missing artwork or tags · Sample AI preview"
+                else "커버/태그 누락 ${missingCount}곡 · 제목·아티스트 기반 샘플 생성"
+              } else {
+                if (isEn) "Generate custom covers from song title & artist tags"
+                else "곡 제목·아티스트 태그 기반 맞춤 커버 아트 생성"
+              },
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Icon(
+          imageVector = Icons.Rounded.ChevronRight,
+          contentDescription = null,
+          tint = TextSecondary,
+        )
       }
     }
 
@@ -855,46 +785,6 @@ private fun ForYouContent(
             },
             modifier = Modifier.padding(horizontal = 8.dp),
           )
-        }
-      }
-    }
-
-    // 최근 추가된 곡 >
-    if (recentlyAdded.isNotEmpty()) {
-      item {
-        Column(
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-          modifier = Modifier.testTag("recently_added_section"),
-        ) {
-          SectionHeaderRow(
-            title = if (isEn) "Recently Added" else "최근 추가된 곡",
-            onHeaderClick = {
-              onOpenCollection(
-                if (isEn) "Recently Added" else "최근 추가된 곡",
-                recentlyAdded,
-                false,
-              )
-            },
-          )
-          recentlyAdded.take(4).forEachIndexed { idx, track ->
-            TrackListRow(
-              track = track,
-              isActive = state.playback.currentTrack?.id == track.id,
-              showPlayCount = false,
-              subtitleOverride =
-                "${track.artist} · ${formatTrackDateAdded(LibrarySorter.effectiveDateAdded(track), isEn)}",
-              onClick = { onPlayTracks(recentlyAdded, idx, false) },
-              onFavoriteClick = {},
-              onMoreClick = {
-                onOpenCollection(
-                  if (isEn) "Recently Added" else "최근 추가된 곡",
-                  recentlyAdded,
-                  false,
-                )
-              },
-              modifier = Modifier.padding(horizontal = 8.dp),
-            )
-          }
         }
       }
     }
@@ -1294,11 +1184,11 @@ private fun PlaylistsContent(
     items(visibleSmartPlaylists, key = { it.id }) { smart ->
       val ruleIcon =
         when (smart.ruleType) {
-          SmartPlaylistRuleType.MOST_PLAYED -> Icons.Rounded.Whatshot
-          SmartPlaylistRuleType.RECENTLY_ADDED -> Icons.Rounded.FiberNew
-          SmartPlaylistRuleType.PLAY_FREQUENCY -> Icons.AutoMirrored.Rounded.TrendingUp
+          SmartPlaylistRuleType.PLAY_FREQUENCY,
+          SmartPlaylistRuleType.MOST_PLAYED -> Icons.AutoMirrored.Rounded.TrendingUp
           SmartPlaylistRuleType.ARTIST_POPULARITY -> Icons.Rounded.Star
           SmartPlaylistRuleType.GENRE -> Icons.Rounded.MusicNote
+          SmartPlaylistRuleType.RECENTLY_ADDED -> Icons.Rounded.Add
         }
       val ruleBadgeLabel = if (isEn) smart.ruleType.labelEn else smart.ruleType.labelKo
       val title = if (isEn) smart.titleEn else smart.titleKo
@@ -1316,42 +1206,20 @@ private fun PlaylistsContent(
             .testTag("smart_playlist_card_${smart.id}"),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        if (smart.tracks.isNotEmpty()) {
-          Box(modifier = Modifier.size(52.dp)) {
-            SquircleArtwork(track = smart.tracks.firstOrNull(), size = 52.dp, cornerRadius = 14.dp)
-            Box(
-              modifier =
-                Modifier
-                  .align(Alignment.BottomEnd)
-                  .size(20.dp)
-                  .clip(CircleShape)
-                  .background(skin.accent),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = ruleIcon,
-                contentDescription = ruleBadgeLabel,
-                tint = Color.White,
-                modifier = Modifier.size(12.dp),
-              )
-            }
-          }
-        } else {
-          Box(
-            modifier =
-              Modifier
-                .size(52.dp)
-                .clip(SquircleShapeMedium)
-                .background(skin.accent.copy(alpha = 0.22f)),
-            contentAlignment = Alignment.Center,
-          ) {
-            Icon(
-              imageVector = ruleIcon,
-              contentDescription = ruleBadgeLabel,
-              tint = skin.accent,
-              modifier = Modifier.size(26.dp),
-            )
-          }
+        Box(
+          modifier =
+            Modifier
+              .size(52.dp)
+              .clip(SquircleShapeMedium)
+              .background(skin.accent.copy(alpha = 0.22f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = ruleIcon,
+            contentDescription = ruleBadgeLabel,
+            tint = skin.accent,
+            modifier = Modifier.size(26.dp),
+          )
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -2011,12 +1879,19 @@ private fun TrackContextDialog(
   onToggleFavorite: () -> Unit,
   onAddToPlaylist: (Long) -> Unit,
   onShare: () -> Unit,
+  onGenerateAiCover: () -> Unit,
 ) {
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(
+          onClick = onGenerateAiCover,
+          modifier = Modifier.fillMaxWidth().testTag("track_context_ai_cover"),
+        ) {
+          Text(if (isEn) "Generate AI Album Art" else "AI 앨범 커버 생성")
+        }
         TextButton(onClick = onPlayNext, modifier = Modifier.fillMaxWidth()) {
           Text(if (isEn) "Play Next" else "다음 곡으로 재생")
         }
@@ -2231,11 +2106,20 @@ private fun CreateSmartPlaylistDialog(
               }
             }
           }
+          SmartPlaylistRuleType.ARTIST_POPULARITY -> {
+            Text(
+              text =
+                if (isEn) "Automatically ranks tracks by total artist plays in Room."
+                else "Room 데이터베이스의 아티스트 누적 재생수를 기준으로 자동 정렬됩니다.",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
           SmartPlaylistRuleType.MOST_PLAYED -> {
             Text(
               text =
-                if (isEn) "Automatically ranks played tracks by play count and last played timestamp in Room."
-                else "Room 데이터베이스의 재생 횟수와 최근 재생 기록으로 최다 재생 목록을 자동 생성합니다.",
+                if (isEn) "Includes played tracks ordered by highest play count."
+                else "재생 횟수가 많은 순서대로 자동 정렬됩니다.",
               style = MaterialTheme.typography.bodySmall,
               color = TextSecondary,
             )
@@ -2243,17 +2127,8 @@ private fun CreateSmartPlaylistDialog(
           SmartPlaylistRuleType.RECENTLY_ADDED -> {
             Text(
               text =
-                if (isEn) "Automatically gathers the newest tracks in Room sorted by dateAdded timestamp."
-                else "Room 데이터베이스의 추가 일시(dateAdded) 메타데이터 기준으로 최신 곡을 자동 수집합니다.",
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
-            )
-          }
-          SmartPlaylistRuleType.ARTIST_POPULARITY -> {
-            Text(
-              text =
-                if (isEn) "Automatically ranks tracks by total artist plays in Room."
-                else "Room 데이터베이스의 아티스트 누적 재생수를 기준으로 자동 정렬됩니다.",
+                if (isEn) "Includes tracks ordered by most recently added date."
+                else "최근 라이브러리에 추가된 순서대로 자동 정렬됩니다.",
               style = MaterialTheme.typography.bodySmall,
               color = TextSecondary,
             )

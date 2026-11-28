@@ -11,6 +11,7 @@ import com.example.model.LanguageMode
 import com.example.model.PlayerSettings
 import com.example.model.SortOrder
 import com.example.playback.CrossfadeMath
+import com.example.playback.PauseResumeGainRampMath
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -37,6 +38,9 @@ class SettingsStore(private val context: Context) {
     val CROSSFADE_DURATION = intPreferencesKey("crossfade_duration")
     val CROSSFADE_DURATION_MS = intPreferencesKey("crossfade_duration_ms")
     val GAPLESS_ENABLED = booleanPreferencesKey("gapless_enabled")
+    val PAUSE_RESUME_FADE_ENABLED = booleanPreferencesKey("pause_resume_fade_enabled")
+    val PAUSE_RAMP_DURATION_MS = intPreferencesKey("pause_ramp_duration_ms")
+    val RESUME_RAMP_DURATION_MS = intPreferencesKey("resume_ramp_duration_ms")
     val SHAKE_TO_SKIP_ENABLED = booleanPreferencesKey("shake_to_skip_enabled")
     val PAUSE_ON_DISCONNECT = booleanPreferencesKey("pause_on_disconnect")
     val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
@@ -72,6 +76,14 @@ class SettingsStore(private val context: Context) {
         (prefs[Keys.CROSSFADE_DURATION_MS] ?: ((prefs[Keys.CROSSFADE_DURATION] ?: 4) * 1000))
           .coerceIn(CrossfadeMath.MIN_DURATION_MS, CrossfadeMath.MAX_DURATION_MS)
 
+      val savedPauseRampMs =
+        (prefs[Keys.PAUSE_RAMP_DURATION_MS] ?: PauseResumeGainRampMath.DEFAULT_PAUSE_RAMP_MS)
+          .coerceIn(PauseResumeGainRampMath.MIN_DURATION_MS, PauseResumeGainRampMath.MAX_DURATION_MS)
+
+      val savedResumeRampMs =
+        (prefs[Keys.RESUME_RAMP_DURATION_MS] ?: PauseResumeGainRampMath.DEFAULT_RESUME_RAMP_MS)
+          .coerceIn(PauseResumeGainRampMath.MIN_DURATION_MS, PauseResumeGainRampMath.MAX_DURATION_MS)
+
       PlayerSettings(
         activeSkinId = prefs[Keys.ACTIVE_SKIN_ID] ?: "royal_blue",
         glassBlurIntensity = savedBlur,
@@ -86,6 +98,9 @@ class SettingsStore(private val context: Context) {
         crossfadeEnabled = prefs[Keys.CROSSFADE_ENABLED] ?: false,
         crossfadeDurationMs = savedCrossfadeMs,
         gaplessEnabled = prefs[Keys.GAPLESS_ENABLED] ?: true,
+        pauseResumeFadeEnabled = prefs[Keys.PAUSE_RESUME_FADE_ENABLED] ?: true,
+        pauseRampDurationMs = savedPauseRampMs,
+        resumeRampDurationMs = savedResumeRampMs,
         shakeToSkipEnabled = prefs[Keys.SHAKE_TO_SKIP_ENABLED] ?: true,
         pauseOnDisconnect = prefs[Keys.PAUSE_ON_DISCONNECT] ?: true,
         notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
@@ -144,6 +159,24 @@ class SettingsStore(private val context: Context) {
 
   suspend fun setGapless(enabled: Boolean) {
     context.dataStore.edit { it[Keys.GAPLESS_ENABLED] = enabled }
+  }
+
+  suspend fun setPauseResumeFade(
+    enabled: Boolean,
+    pauseDurationMs: Int? = null,
+    resumeDurationMs: Int? = null,
+  ) {
+    context.dataStore.edit { prefs ->
+      prefs[Keys.PAUSE_RESUME_FADE_ENABLED] = enabled
+      if (pauseDurationMs != null) {
+        prefs[Keys.PAUSE_RAMP_DURATION_MS] =
+          PauseResumeGainRampMath.clampDurationMs(pauseDurationMs)
+      }
+      if (resumeDurationMs != null) {
+        prefs[Keys.RESUME_RAMP_DURATION_MS] =
+          PauseResumeGainRampMath.clampDurationMs(resumeDurationMs)
+      }
+    }
   }
 
   suspend fun setShakeToSkip(enabled: Boolean) {

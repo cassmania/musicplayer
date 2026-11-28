@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BlurOn
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.LanguageMode
 import com.example.playback.CrossfadeMath
+import com.example.playback.PauseResumeGainRampMath
 import com.example.ui.components.SubScreenTopBar
 import com.example.ui.theme.LocalMacAmpSkin
 import com.example.ui.theme.TextPrimary
@@ -79,6 +81,7 @@ fun SettingsScreen(
   onOpenUpdates: () -> Unit,
   onOpenRecap: () -> Unit,
   onOpenMusicScan: () -> Unit,
+  onOpenAiCoverStudio: () -> Unit,
   onOpenSleepTimer: () -> Unit,
   onOpenEqualizer: () -> Unit,
   onToggleConcurrent: (Boolean) -> Unit,
@@ -86,6 +89,9 @@ fun SettingsScreen(
   onToggleCrossfade: (Boolean) -> Unit,
   onCrossfadeDurationMsChange: (Int) -> Unit,
   onToggleGapless: (Boolean) -> Unit,
+  onTogglePauseResumeFade: (Boolean) -> Unit,
+  onPauseRampDurationMsChange: (Int) -> Unit,
+  onResumeRampDurationMsChange: (Int) -> Unit,
   onToggleShakeToSkip: (Boolean) -> Unit,
   onToggleDockGlow: (Boolean) -> Unit,
   onOpenVideoPlayer: () -> Unit,
@@ -179,6 +185,24 @@ fun SettingsScreen(
           subtitle = if (isEn) "Scan device MP3s or Vault folders" else "기기 MP3 및 Vault 폴더 스캔",
           onClick = onOpenMusicScan,
           modifier = Modifier.testTag("settings_music_scan"),
+        )
+      }
+      item {
+        val missingCount = state.tracksMissingMetadata.size
+        SettingsActionRow(
+          icon = Icons.Rounded.AutoAwesome,
+          title = if (isEn) "AI Album Art Studio" else "AI 앨범 커버 스튜디오",
+          subtitle =
+            if (missingCount > 0) {
+              if (isEn) "$missingCount tracks missing artwork or metadata"
+              else "커버/태그 누락 ${missingCount}곡 · 샘플 AI 생성"
+            } else {
+              if (isEn) "Generate covers from song title & artist tags"
+              else "곡 제목·아티스트 기반 앨범 아트 생성"
+            },
+          badgeCount = missingCount.coerceAtMost(99),
+          onClick = onOpenAiCoverStudio,
+          modifier = Modifier.testTag("settings_ai_cover_studio"),
         )
       }
       item {
@@ -395,6 +419,112 @@ fun SettingsScreen(
                 fontWeight = FontWeight.Bold,
               )
             }
+          }
+        }
+      }
+      item {
+        val fadeSubtitle =
+          if (s.pauseResumeFadeEnabled) {
+            if (isEn) {
+              "Fade out ${s.pauseRampDurationMs}ms on pause · Fade in ${s.resumeRampDurationMs}ms on resume"
+            } else {
+              "일시정지 ${s.pauseRampDurationMs}ms 페이드아웃 · 재개 ${s.resumeRampDurationMs}ms 페이드인"
+            }
+          } else {
+            if (isEn) "Off · Instant pause and resume cut" else "끔 · 즉시 일시정지 및 재생 전환"
+          }
+        SettingsToggleRow(
+          icon = Icons.Rounded.GraphicEq,
+          title = if (isEn) "Smooth Pause & Resume Fade" else "부드러운 일시정지 · 재개 페이드",
+          subtitle = fadeSubtitle,
+          checked = s.pauseResumeFadeEnabled,
+          onCheckedChange = onTogglePauseResumeFade,
+          switchModifier = Modifier.testTag("settings_pause_resume_fade_switch"),
+        )
+        AnimatedVisibility(visible = s.pauseResumeFadeEnabled) {
+          Column(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .padding(start = 58.dp, end = 18.dp, bottom = 10.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.White.copy(alpha = 0.05f))
+                .border(0.8.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = if (isEn) "Pause Ramp-Down" else "일시정지 감쇠 시간",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextPrimary,
+              )
+              Text(
+                text = "${s.pauseRampDurationMs} ms",
+                style = MaterialTheme.typography.labelLarge,
+                color = accent,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+            Slider(
+              value = s.pauseRampDurationMs.toFloat(),
+              onValueChange = { raw ->
+                val ms = PauseResumeGainRampMath.clampDurationMs(raw.roundToInt())
+                if (ms != s.pauseRampDurationMs) {
+                  onPauseRampDurationMsChange(ms)
+                }
+              },
+              valueRange =
+                PauseResumeGainRampMath.MIN_DURATION_MS.toFloat()..
+                  PauseResumeGainRampMath.MAX_DURATION_MS.toFloat(),
+              colors =
+                SliderDefaults.colors(
+                  thumbColor = Color.White,
+                  activeTrackColor = accent,
+                  inactiveTrackColor = Color.White.copy(alpha = 0.18f),
+                ),
+              modifier = Modifier.fillMaxWidth().testTag("settings_pause_ramp_slider"),
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = if (isEn) "Resume Ramp-Up" else "재생 재개 상승 시간",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextPrimary,
+              )
+              Text(
+                text = "${s.resumeRampDurationMs} ms",
+                style = MaterialTheme.typography.labelLarge,
+                color = accent,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+            Slider(
+              value = s.resumeRampDurationMs.toFloat(),
+              onValueChange = { raw ->
+                val ms = PauseResumeGainRampMath.clampDurationMs(raw.roundToInt())
+                if (ms != s.resumeRampDurationMs) {
+                  onResumeRampDurationMsChange(ms)
+                }
+              },
+              valueRange =
+                PauseResumeGainRampMath.MIN_DURATION_MS.toFloat()..
+                  PauseResumeGainRampMath.MAX_DURATION_MS.toFloat(),
+              colors =
+                SliderDefaults.colors(
+                  thumbColor = Color.White,
+                  activeTrackColor = accent,
+                  inactiveTrackColor = Color.White.copy(alpha = 0.18f),
+                ),
+              modifier = Modifier.fillMaxWidth().testTag("settings_resume_ramp_slider"),
+            )
           }
         }
       }

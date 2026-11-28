@@ -406,6 +406,9 @@ fun PersistentPlayerBottomSheetContent(
   playback: PlaybackUiState,
   lyricsState: LyricsState,
   crossfadeStatus: CrossfadeStatus = CrossfadeStatus(),
+  gainRampStatus: com.example.playback.GainRampStatus = com.example.playback.GainRampStatus(),
+  audioStreamStats: com.example.playback.AudioStreamStats = com.example.playback.AudioStreamStats(),
+  audioFxStatus: com.example.playback.Media3AudioFxStatus = com.example.playback.Media3AudioFxStatus(),
   crossfadeEnabled: Boolean = false,
   crossfadeDurationMs: Int = 4000,
   eqEnabled: Boolean,
@@ -447,6 +450,7 @@ fun PersistentPlayerBottomSheetContent(
         MiniPlayerBar(
           playback = playback,
           crossfadeStatus = crossfadeStatus,
+          gainRampStatus = gainRampStatus,
           language = language,
           onToggleExpand = onToggleExpand,
           onPlayPauseClick = onPlayPauseClick,
@@ -462,6 +466,7 @@ fun PersistentPlayerBottomSheetContent(
         val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
         val pagerScope = rememberCoroutineScope()
         var showLyricsSearchDialog by remember { mutableStateOf(false) }
+        var showAudioStatsOverlay by remember { mutableStateOf(false) }
 
         BlurredArtworkBackdrop(
           track = track,
@@ -592,14 +597,34 @@ fun PersistentPlayerBottomSheetContent(
                     ) {
                       SquircleArtwork(track = track, size = artworkSize, cornerRadius = 30.dp)
                     }
-                    SyncedLyricsHeadlinePill(
-                      lyricsState = lyricsState,
-                      positionMs = playback.positionMs,
-                      isEn = isEn,
-                      onClick = { pagerScope.launch { pagerState.animateScrollToPage(1) } },
-                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                    )
+                    if (!showAudioStatsOverlay && track != null) {
+                      AudioStatsHudPill(
+                        stats = audioStreamStats,
+                        isPlaying = playback.isPlaying,
+                        isExpanded = false,
+                        onClick = { showAudioStatsOverlay = true },
+                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                      )
+                    }
+                    if (!showAudioStatsOverlay) {
+                      SyncedLyricsHeadlinePill(
+                        lyricsState = lyricsState,
+                        positionMs = playback.positionMs,
+                        isEn = isEn,
+                        onClick = { pagerScope.launch { pagerState.animateScrollToPage(1) } },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                      )
+                    }
                   }
+                  AudioStatsOverlay(
+                    visible = showAudioStatsOverlay,
+                    stats = audioStreamStats,
+                    audioFxStatus = audioFxStatus,
+                    isPlaying = playback.isPlaying,
+                    isEn = isEn,
+                    onDismiss = { showAudioStatsOverlay = false },
+                    modifier = Modifier.fillMaxWidth(),
+                  )
                 }
 
                 Spacer(Modifier.height(10.dp))

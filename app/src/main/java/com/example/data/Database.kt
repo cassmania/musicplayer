@@ -31,6 +31,7 @@ data class TrackEntity(
   val dateAdded: Long = 0L,
   val fallbackArtRes: Int = R.drawable.img_album_midnight,
   val artworkUri: String? = null,
+  val isAiGeneratedArt: Boolean = false,
 )
 
 @Entity(tableName = "playlists")
@@ -103,6 +104,18 @@ data class SmartPlaylistEntity(
   val createdAt: Long = System.currentTimeMillis(),
 )
 
+@Entity(tableName = "user_eq_presets")
+data class UserEqPresetEntity(
+  @PrimaryKey val id: String,
+  val name: String,
+  val bands10Json: String,
+  val bassBoost: Int,
+  val virtualizer: Int,
+  val reverbIndex: Int,
+  val is10BandMode: Boolean = true,
+  val updatedAt: Long = System.currentTimeMillis(),
+)
+
 @Dao
 interface TrackDao {
   @Query("SELECT * FROM tracks ORDER BY title ASC")
@@ -138,11 +151,29 @@ interface TrackDao {
   @Query("UPDATE tracks SET genre = :genre WHERE id = :id AND (genre = 'Unknown' OR genre = '')")
   suspend fun updateGenreIfUnknown(id: String, genre: String)
 
+  @Query("UPDATE tracks SET artworkUri = :artworkUri, isAiGeneratedArt = :isAiGenerated WHERE id = :trackId")
+  suspend fun updateTrackArtwork(trackId: String, artworkUri: String?, isAiGenerated: Boolean)
+
+  @Query("UPDATE tracks SET title = :title, artist = :artist, album = :album, genre = :genre WHERE id = :trackId")
+  suspend fun updateTrackMetadata(trackId: String, title: String, artist: String, album: String, genre: String)
+
   @Query("SELECT * FROM tracks WHERE LOWER(genre) = LOWER(:genre) ORDER BY playCount DESC, lastPlayedAt DESC, title ASC LIMIT :limit")
   suspend fun queryTracksByGenre(genre: String, limit: Int): List<TrackEntity>
 
   @Query("SELECT * FROM tracks WHERE playCount >= :minPlays ORDER BY playCount DESC, lastPlayedAt DESC, title ASC LIMIT :limit")
   suspend fun queryTracksByPlayFrequency(minPlays: Int, limit: Int): List<TrackEntity>
+
+  @Query("SELECT * FROM tracks WHERE playCount > 0 ORDER BY playCount DESC, lastPlayedAt DESC, title ASC LIMIT :limit")
+  suspend fun queryMostPlayedTracks(limit: Int): List<TrackEntity>
+
+  @Query(
+    """
+    SELECT * FROM tracks
+    ORDER BY (CASE WHEN dateAdded > 0 THEN dateAdded ELSE lastPlayedAt END) DESC, title ASC
+    LIMIT :limit
+    """,
+  )
+  suspend fun queryRecentlyAddedTracks(limit: Int): List<TrackEntity>
 
   @Query(
     """
@@ -157,25 +188,6 @@ interface TrackDao {
     """,
   )
   suspend fun queryTracksByArtistPopularity(limit: Int): List<TrackEntity>
-
-  @Query(
-    """
-    SELECT * FROM tracks
-    WHERE playCount > 0
-    ORDER BY playCount DESC, lastPlayedAt DESC, title ASC
-    LIMIT :limit
-    """,
-  )
-  suspend fun queryMostPlayedTracks(limit: Int): List<TrackEntity>
-
-  @Query(
-    """
-    SELECT * FROM tracks
-    ORDER BY CASE WHEN dateAdded > 0 THEN dateAdded ELSE lastPlayedAt END DESC, title ASC
-    LIMIT :limit
-    """,
-  )
-  suspend fun queryRecentlyAddedTracks(limit: Int): List<TrackEntity>
 }
 
 @Dao
@@ -244,6 +256,27 @@ interface LyricsDao {
   suspend fun deleteLyricsForTrack(trackId: String)
 }
 
+@Dao
+interface EqPresetDao {
+  @Query("SELECT * FROM user_eq_presets ORDER BY updatedAt DESC, name ASC")
+  fun observeUserPresets(): Flow<List<UserEqPresetEntity>>
+
+  @Query("SELECT * FROM user_eq_presets ORDER BY updatedAt DESC, name ASC")
+  suspend fun getAllUserPresetsSnapshot(): List<UserEqPresetEntity>
+
+  @Query("SELECT * FROM user_eq_presets WHERE id = :id LIMIT 1")
+  suspend fun getUserPresetById(id: String): UserEqPresetEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertUserPreset(preset: UserEqPresetEntity)
+
+  @Query("UPDATE user_eq_presets SET name = :name, updatedAt = :updatedAt WHERE id = :id")
+  suspend fun renameUserPreset(id: String, name: String, updatedAt: Long)
+
+  @Query("DELETE FROM user_eq_presets WHERE id = :id")
+  suspend fun deleteUserPreset(id: String)
+}
+
 @Database(
   entities = [
     TrackEntity::class,
@@ -254,14 +287,16 @@ interface LyricsDao {
     VideoEntity::class,
     LyricsCacheEntity::class,
     SmartPlaylistEntity::class,
+    UserEqPresetEntity::class,
   ],
-  version = 5,
+  version = 7,
   exportSchema = false,
 )
 abstract class MacAmpDatabase : RoomDatabase() {
   abstract fun trackDao(): TrackDao
   abstract fun libraryDao(): LibraryDao
   abstract fun lyricsDao(): LyricsDao
+  abstract fun eqPresetDao(): EqPresetDao
 
   companion object {
     @Volatile
@@ -316,17 +351,40 @@ abstract class MacAmpDatabase : RoomDatabase() {
         }
       }
 
-    private val MIGRATION_4_5 =
-      object : Migration(4, 5) {
+    private val MIGRATION_4_6 =
+      object : Migration(4, 6) {
         override fun migrate(db: SupportSQLiteDatabase) {
-          val now = System.currentTimeMillis()
+          var hasIsAiGeneratedArt = false
+          db.query("PRAGMA table_info(tracks)").use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+              if (nameIdx >= 0 && cursor.getString(nameIdx) == "isAiGeneratedArt") {
+                hasIsAiGeneratedArt = true
+                break
+              }
+            }
+          }
+          if (!hasIsAiGeneratedArt) {
+            db.execSQL("ALTER TABLE tracks ADD COLUMN isAiGeneratedArt INTEGER NOT NULL DEFAULT 0")
+          }
+        }
+      }
+
+    private val MIGRATION_6_7 =
+      object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
           db.execSQL(
             """
-            INSERT OR IGNORE INTO smart_playlists
-              (id, titleKo, titleEn, ruleType, filterValue, minPlayCount, maxTracks, isSystemPreset, createdAt)
-            VALUES
-              ('smart_most_played', '최다 재생', 'Most Played', 'MOST_PLAYED', NULL, 1, 25, 1, ${now + 2000L}),
-              ('smart_recently_added', '최근 추가된 곡', 'Recently Added', 'RECENTLY_ADDED', NULL, 0, 25, 1, ${now + 1000L})
+            CREATE TABLE IF NOT EXISTS user_eq_presets (
+              id TEXT NOT NULL PRIMARY KEY,
+              name TEXT NOT NULL,
+              bands10Json TEXT NOT NULL,
+              bassBoost INTEGER NOT NULL,
+              virtualizer INTEGER NOT NULL,
+              reverbIndex INTEGER NOT NULL,
+              is10BandMode INTEGER NOT NULL DEFAULT 1,
+              updatedAt INTEGER NOT NULL DEFAULT 0
+            )
             """.trimIndent(),
           )
         }
@@ -341,10 +399,19 @@ abstract class MacAmpDatabase : RoomDatabase() {
               MacAmpDatabase::class.java,
               "macamp_library.db",
             )
-              .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+              .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_6, MIGRATION_6_7)
+              .fallbackToDestructiveMigration(dropAllTables = true)
               .build()
               .also { instance = it }
         }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun clearInstanceForTesting() {
+      synchronized(this) {
+        instance?.close()
+        instance = null
+      }
     }
   }
 }

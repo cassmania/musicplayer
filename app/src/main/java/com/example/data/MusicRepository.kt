@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.database.Cursor
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -28,6 +29,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -39,6 +42,7 @@ class MusicRepository(
 ) {
   private val trackDao = db.trackDao()
   private val libraryDao = db.libraryDao()
+  private val eqPresetDao = db.eqPresetDao()
   private val json = Json {
     ignoreUnknownKeys = true
     prettyPrint = true
@@ -67,10 +71,6 @@ class MusicRepository(
               .getOrDefault(SmartPlaylistRuleType.PLAY_FREQUENCY)
           val matchedEntities =
             when (ruleType) {
-              SmartPlaylistRuleType.MOST_PLAYED ->
-                trackDao.queryMostPlayedTracks(entity.maxTracks.coerceAtLeast(1))
-              SmartPlaylistRuleType.RECENTLY_ADDED ->
-                trackDao.queryRecentlyAddedTracks(entity.maxTracks.coerceAtLeast(1))
               SmartPlaylistRuleType.GENRE -> {
                 val targetGenre = entity.filterValue?.trim().orEmpty()
                 if (targetGenre.isEmpty()) emptyList()
@@ -83,6 +83,10 @@ class MusicRepository(
                 )
               SmartPlaylistRuleType.ARTIST_POPULARITY ->
                 trackDao.queryTracksByArtistPopularity(entity.maxTracks.coerceAtLeast(1))
+              SmartPlaylistRuleType.MOST_PLAYED ->
+                trackDao.queryMostPlayedTracks(entity.maxTracks.coerceAtLeast(1))
+              SmartPlaylistRuleType.RECENTLY_ADDED ->
+                trackDao.queryRecentlyAddedTracks(entity.maxTracks.coerceAtLeast(1))
             }
           val tracks = matchedEntities.map { it.toModel() }
           SmartPlaylistItem(
@@ -96,19 +100,19 @@ class MusicRepository(
             isSystemPreset = entity.isSystemPreset,
             tracks = tracks,
             subtitleKo =
-              SmartPlaylistEngine.formatMetadataSubtitle(
+              SmartPlaylistEngine.formatSubtitle(
                 ruleType = ruleType,
                 filterValue = entity.filterValue,
                 minPlayCount = entity.minPlayCount,
-                tracks = tracks,
+                trackCount = tracks.size,
                 isEn = false,
               ),
             subtitleEn =
-              SmartPlaylistEngine.formatMetadataSubtitle(
+              SmartPlaylistEngine.formatSubtitle(
                 ruleType = ruleType,
                 filterValue = entity.filterValue,
                 minPlayCount = entity.minPlayCount,
-                tracks = tracks,
+                trackCount = tracks.size,
                 isEn = true,
               ),
           )
@@ -149,6 +153,11 @@ class MusicRepository(
           isOta = true,
         )
       }
+    }
+
+  val userEqPresetsFlow: Flow<List<EqPresetModel>> =
+    eqPresetDao.observeUserPresets().map { list ->
+      list.map { entity -> entity.toModel() }
     }
 
   val videosFlow: Flow<List<VideoItem>> =
@@ -297,31 +306,8 @@ class MusicRepository(
 
   private suspend fun ensureDefaultSmartPlaylists() {
     if (libraryDao.countSmartPlaylists() > 0) return
-    val now = System.currentTimeMillis()
     val defaults =
       listOf(
-        SmartPlaylistEntity(
-          id = "smart_most_played",
-          titleKo = "최다 재생",
-          titleEn = "Most Played",
-          ruleType = SmartPlaylistRuleType.MOST_PLAYED.name,
-          filterValue = null,
-          minPlayCount = 1,
-          maxTracks = 25,
-          isSystemPreset = true,
-          createdAt = now + 2000L,
-        ),
-        SmartPlaylistEntity(
-          id = "smart_recently_added",
-          titleKo = "최근 추가된 곡",
-          titleEn = "Recently Added",
-          ruleType = SmartPlaylistRuleType.RECENTLY_ADDED.name,
-          filterValue = null,
-          minPlayCount = 0,
-          maxTracks = 25,
-          isSystemPreset = true,
-          createdAt = now + 1000L,
-        ),
         SmartPlaylistEntity(
           id = "smart_heavy_rotation",
           titleKo = "헤비 로테이션",
@@ -331,7 +317,6 @@ class MusicRepository(
           minPlayCount = 200,
           maxTracks = 15,
           isSystemPreset = true,
-          createdAt = now,
         ),
         SmartPlaylistEntity(
           id = "smart_top_artists",
@@ -342,7 +327,6 @@ class MusicRepository(
           minPlayCount = 0,
           maxTracks = 15,
           isSystemPreset = true,
-          createdAt = now - 1000L,
         ),
         SmartPlaylistEntity(
           id = "smart_genre_synthwave",
@@ -353,7 +337,6 @@ class MusicRepository(
           minPlayCount = 0,
           maxTracks = 20,
           isSystemPreset = true,
-          createdAt = now - 2000L,
         ),
         SmartPlaylistEntity(
           id = "smart_genre_ambient",
@@ -364,7 +347,6 @@ class MusicRepository(
           minPlayCount = 0,
           maxTracks = 20,
           isSystemPreset = true,
-          createdAt = now - 3000L,
         ),
       )
     libraryDao.insertSmartPlaylistsIgnore(defaults)
@@ -382,12 +364,12 @@ class MusicRepository(
     val resolvedTitle =
       cleanTitle.ifEmpty {
         when (ruleType) {
-          SmartPlaylistRuleType.MOST_PLAYED -> "Most Played"
-          SmartPlaylistRuleType.RECENTLY_ADDED -> "Recently Added"
           SmartPlaylistRuleType.GENRE -> "${cleanFilter ?: "Genre"} Smart Mix"
           SmartPlaylistRuleType.ARTIST_POPULARITY -> "Top Artists Mix"
           SmartPlaylistRuleType.PLAY_FREQUENCY ->
             if (minPlayCount > 0) "Played ${minPlayCount}+ Times" else "Most Played Mix"
+          SmartPlaylistRuleType.MOST_PLAYED -> "Most Played Mix"
+          SmartPlaylistRuleType.RECENTLY_ADDED -> "Recently Added Mix"
         }
       }
     val id = "smart_custom_${System.currentTimeMillis()}"
@@ -410,9 +392,8 @@ class MusicRepository(
       val existing = libraryDao.observeSmartPlaylists().first()
       val tracks = trackDao.getAllTracksSnapshot().map { it.toModel() }
       val candidates = mutableListOf<SmartPlaylistEntity>()
-      val now = System.currentTimeMillis()
 
-      if (existing.none { it.id == "smart_most_played" || it.ruleType == SmartPlaylistRuleType.MOST_PLAYED.name }) {
+      if (existing.none { it.ruleType == SmartPlaylistRuleType.MOST_PLAYED.name }) {
         candidates +=
           SmartPlaylistEntity(
             id = "smart_most_played",
@@ -423,21 +404,19 @@ class MusicRepository(
             minPlayCount = 1,
             maxTracks = 25,
             isSystemPreset = true,
-            createdAt = now + 2000L,
           )
       }
-      if (existing.none { it.id == "smart_recently_added" || it.ruleType == SmartPlaylistRuleType.RECENTLY_ADDED.name }) {
+      if (existing.none { it.ruleType == SmartPlaylistRuleType.RECENTLY_ADDED.name }) {
         candidates +=
           SmartPlaylistEntity(
             id = "smart_recently_added",
-            titleKo = "최근 추가된 곡",
+            titleKo = "최근 추가",
             titleEn = "Recently Added",
             ruleType = SmartPlaylistRuleType.RECENTLY_ADDED.name,
             filterValue = null,
             minPlayCount = 0,
             maxTracks = 25,
             isSystemPreset = true,
-            createdAt = now + 1000L,
           )
       }
       if (existing.none { it.ruleType == SmartPlaylistRuleType.PLAY_FREQUENCY.name }) {
@@ -451,7 +430,6 @@ class MusicRepository(
             minPlayCount = 1,
             maxTracks = 20,
             isSystemPreset = true,
-            createdAt = now,
           )
       }
       if (existing.none { it.ruleType == SmartPlaylistRuleType.ARTIST_POPULARITY.name }) {
@@ -465,7 +443,6 @@ class MusicRepository(
             minPlayCount = 0,
             maxTracks = 20,
             isSystemPreset = true,
-            createdAt = now - 1000L,
           )
       }
 
@@ -501,6 +478,47 @@ class MusicRepository(
   suspend fun deleteSmartPlaylist(id: String) =
     withContext(Dispatchers.IO) {
       libraryDao.deleteSmartPlaylist(id)
+    }
+
+  suspend fun saveGeneratedAlbumArt(trackId: String, bitmap: Bitmap): String =
+    withContext(Dispatchers.IO) {
+      val coversDir = File(context.filesDir, "ai_covers").apply { if (!exists()) mkdirs() }
+      val safeId = trackId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+      coversDir.listFiles { file -> file.name.startsWith("${safeId}_") }?.forEach { it.delete() }
+      val outFile = File(coversDir, "${safeId}_${System.currentTimeMillis()}.png")
+      FileOutputStream(outFile).use { stream ->
+        bitmap.compress(Bitmap.CompressFormat.PNG, 95, stream)
+      }
+      val uriString = Uri.fromFile(outFile).toString()
+      trackDao.updateTrackArtwork(trackId = trackId, artworkUri = uriString, isAiGenerated = true)
+      uriString
+    }
+
+  suspend fun clearGeneratedAlbumArt(trackId: String) =
+    withContext(Dispatchers.IO) {
+      val coversDir = File(context.filesDir, "ai_covers")
+      if (coversDir.exists()) {
+        val safeId = trackId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        coversDir.listFiles { file -> file.name.startsWith("${safeId}_") }?.forEach { it.delete() }
+      }
+      trackDao.updateTrackArtwork(trackId = trackId, artworkUri = null, isAiGenerated = false)
+    }
+
+  suspend fun updateTrackTags(
+    trackId: String,
+    title: String,
+    artist: String,
+    album: String,
+    genre: String,
+  ) =
+    withContext(Dispatchers.IO) {
+      trackDao.updateTrackMetadata(
+        trackId = trackId,
+        title = title.trim().ifBlank { "Unknown Track" },
+        artist = artist.trim().ifBlank { "Unknown Artist" },
+        album = album.trim().ifBlank { "Unknown Album" },
+        genre = genre.trim().ifBlank { "Unknown" },
+      )
     }
 
   suspend fun toggleFavorite(trackId: String) = trackDao.toggleFavorite(trackId)
@@ -705,6 +723,55 @@ class MusicRepository(
       )
     }
 
+  suspend fun saveUserEqPreset(
+    name: String,
+    bands10: List<Float>,
+    bassBoost: Int,
+    virtualizer: Int,
+    reverbIndex: Int,
+    is10BandMode: Boolean,
+    existingId: String? = null,
+  ): EqPresetModel =
+    withContext(Dispatchers.IO) {
+      val cleanName = name.trim().ifBlank { "Custom EQ" }.take(40)
+      val sanitizedBands = List(10) { idx -> bands10.getOrElse(idx) { 0f }.coerceIn(-15f, 15f) }
+      val id =
+        existingId?.takeIf { it.isNotBlank() }
+          ?: "user_eq_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}"
+      val now = System.currentTimeMillis()
+      val entity =
+        UserEqPresetEntity(
+          id = id,
+          name = cleanName,
+          bands10Json = json.encodeToString(sanitizedBands),
+          bassBoost = bassBoost.coerceIn(0, 1000),
+          virtualizer = virtualizer.coerceIn(0, 1000),
+          reverbIndex = reverbIndex.coerceIn(0, 6),
+          is10BandMode = is10BandMode,
+          updatedAt = now,
+        )
+      eqPresetDao.upsertUserPreset(entity)
+      entity.toModel()
+    }
+
+  suspend fun renameUserEqPreset(presetId: String, newName: String): Boolean =
+    withContext(Dispatchers.IO) {
+      val cleanName = newName.trim().take(40)
+      if (cleanName.isBlank()) return@withContext false
+      val existing = eqPresetDao.getUserPresetById(presetId) ?: return@withContext false
+      eqPresetDao.renameUserPreset(
+        id = existing.id,
+        name = cleanName,
+        updatedAt = System.currentTimeMillis(),
+      )
+      true
+    }
+
+  suspend fun deleteUserEqPreset(presetId: String) =
+    withContext(Dispatchers.IO) {
+      eqPresetDao.deleteUserPreset(presetId)
+    }
+
   suspend fun exportBackupToUri(uri: Uri, settings: PlayerSettings): String =
     withContext(Dispatchers.IO) {
       val tracks = trackDao.getAllTracksSnapshot()
@@ -839,5 +906,26 @@ class MusicRepository(
       dateAdded = dateAdded,
       fallbackArtRes = fallbackArtRes,
       artworkUri = artworkUri,
+      isAiGeneratedArt = isAiGeneratedArt,
     )
+
+  private fun UserEqPresetEntity.toModel(): EqPresetModel {
+    val decodedBands =
+      runCatching { json.decodeFromString<List<Float>>(bands10Json) }
+        .getOrDefault(List(10) { 0f })
+    val sanitizedBands = List(10) { idx -> decodedBands.getOrElse(idx) { 0f }.coerceIn(-15f, 15f) }
+    return EqPresetModel(
+      id = id,
+      nameKo = name,
+      nameEn = name,
+      bands10 = sanitizedBands,
+      bassBoost = bassBoost.coerceIn(0, 1000),
+      virtualizer = virtualizer.coerceIn(0, 1000),
+      reverbIndex = reverbIndex.coerceIn(0, 6),
+      isOta = false,
+      isUserCustom = true,
+      is10BandPreferred = is10BandMode,
+      updatedAt = updatedAt,
+    )
+  }
 }

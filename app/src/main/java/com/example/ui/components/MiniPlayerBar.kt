@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import com.example.model.LanguageMode
 import com.example.model.RepeatMode
 import com.example.playback.CrossfadeStatus
+import com.example.playback.GainRampPhase
+import com.example.playback.GainRampStatus
 import com.example.ui.theme.LocalMacAmpSkin
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -71,6 +73,7 @@ import com.example.viewmodel.PlaybackUiState
 fun MiniPlayerBar(
   playback: PlaybackUiState,
   crossfadeStatus: CrossfadeStatus,
+  gainRampStatus: GainRampStatus = GainRampStatus(),
   language: LanguageMode,
   onToggleExpand: () -> Unit,
   onPlayPauseClick: () -> Unit,
@@ -171,8 +174,14 @@ fun MiniPlayerBar(
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
               if (playback.isPlaying) MiniSpectrumBars(color = skin.accent)
+              val gainPercent = (gainRampStatus.currentGain * 100).toInt().coerceIn(0, 100)
+              val isRamping = gainRampStatus.phase != GainRampPhase.IDLE
               val subtitleText =
                 when {
+                  gainRampStatus.phase == GainRampPhase.RAMPING_DOWN ->
+                    if (isEn) "Fading out · $gainPercent%" else "부드럽게 정지 중 · $gainPercent%"
+                  gainRampStatus.phase == GainRampPhase.RAMPING_UP ->
+                    if (isEn) "Ramping up · $gainPercent%" else "부드럽게 재생 중 · $gainPercent%"
                   crossfadeStatus.isCrossfading && crossfadeStatus.toTitle.isNotBlank() ->
                     if (isEn) "Crossfading → ${crossfadeStatus.toTitle}"
                     else "크로스페이드 → ${crossfadeStatus.toTitle}"
@@ -182,7 +191,7 @@ fun MiniPlayerBar(
               Text(
                 text = subtitleText,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (crossfadeStatus.isCrossfading) skin.accent else TextSecondary,
+                color = if (crossfadeStatus.isCrossfading || isRamping) skin.accent else TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )

@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
@@ -60,6 +61,9 @@ import androidx.compose.ui.unit.dp
 import com.example.model.LanguageMode
 import com.example.model.LyricsState
 import com.example.model.RepeatMode
+import com.example.playback.GainRampPhase
+import com.example.ui.components.AudioStatsHudPill
+import com.example.ui.components.AudioStatsOverlay
 import com.example.ui.components.BlurredArtworkBackdrop
 import com.example.ui.components.MacTrafficLights
 import com.example.ui.components.MiniSpectrumBars
@@ -93,6 +97,7 @@ fun NowPlayingScreen(
   lyricsState: LyricsState = state.lyricsState,
   onRefreshLyrics: (String?, String?) -> Unit = { _, _ -> },
   onLoadLrcFile: () -> Unit = {},
+  onOpenAiCoverStudio: (String?) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalMacAmpSkin.current
@@ -100,9 +105,11 @@ fun NowPlayingScreen(
   val pb = state.playback
   val track = pb.currentTrack
   var showLyricsOverlay by rememberSaveable { mutableStateOf(false) }
+  var showAudioStatsOverlay by rememberSaveable { mutableStateOf(false) }
 
-  BackHandler(enabled = showLyricsOverlay) {
+  BackHandler(enabled = showLyricsOverlay || showAudioStatsOverlay) {
     showLyricsOverlay = false
+    showAudioStatsOverlay = false
   }
 
   BlurredArtworkBackdrop(
@@ -133,19 +140,31 @@ fun NowPlayingScreen(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
           MacTrafficLights()
           Spacer(Modifier.height(4.dp))
+          val rampPhase = state.gainRampStatus.phase
+          val gainPct = (state.gainRampStatus.currentGain * 100).toInt().coerceIn(0, 100)
+          val headerLabel =
+            when {
+              rampPhase == GainRampPhase.RAMPING_DOWN ->
+                if (isEn) "FADING OUT · $gainPct%" else "부드럽게 정지 · $gainPct%"
+              rampPhase == GainRampPhase.RAMPING_UP ->
+                if (isEn) "RAMPING UP · $gainPct%" else "부드럽게 재생 · $gainPct%"
+              showLyricsOverlay -> if (isEn) "SYNCED LYRICS" else "싱크 가사"
+              else -> if (isEn) "NOW PLAYING" else "현재 재생 중"
+            }
           Text(
-            text =
-              if (showLyricsOverlay) (if (isEn) "SYNCED LYRICS" else "싱크 가사")
-              else (if (isEn) "NOW PLAYING" else "현재 재생 중"),
+            text = headerLabel,
             style = MaterialTheme.typography.labelSmall,
-            color = if (showLyricsOverlay) skin.accent else TextSecondary,
-            fontWeight = if (showLyricsOverlay) FontWeight.Bold else FontWeight.Medium,
+            color = if (showLyricsOverlay || rampPhase != GainRampPhase.IDLE) skin.accent else TextSecondary,
+            fontWeight = if (showLyricsOverlay || rampPhase != GainRampPhase.IDLE) FontWeight.Bold else FontWeight.Medium,
           )
         }
         Row {
           IconToggleButton(
             checked = showLyricsOverlay,
-            onCheckedChange = { showLyricsOverlay = it },
+            onCheckedChange = { checked ->
+              showLyricsOverlay = checked
+              if (checked) showAudioStatsOverlay = false
+            },
             colors =
               IconButtonDefaults.iconToggleButtonColors(
                 containerColor = Color.Transparent,
@@ -188,12 +207,61 @@ fun NowPlayingScreen(
             SquircleArtwork(track = track, size = 276.dp, cornerRadius = 34.dp)
           }
 
-          if (!showLyricsOverlay) {
+          if (!showLyricsOverlay && !showAudioStatsOverlay && track != null) {
+            AudioStatsHudPill(
+              stats = state.audioStreamStats,
+              isPlaying = pb.isPlaying,
+              isExpanded = showAudioStatsOverlay,
+              onClick = {
+                showLyricsOverlay = false
+                showAudioStatsOverlay = true
+              },
+              modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+            )
+            Row(
+              modifier =
+                Modifier
+                  .align(Alignment.TopEnd)
+                  .padding(10.dp)
+                  .minimumInteractiveComponentSize()
+                  .clip(CircleShape)
+                  .background(Color.Black.copy(alpha = 0.62f))
+                  .border(0.8.dp, skin.accent.copy(alpha = 0.65f), CircleShape)
+                  .clickable { onOpenAiCoverStudio(track.id) }
+                  .padding(horizontal = 10.dp, vertical = 6.dp)
+                  .testTag("now_playing_ai_art_button"),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = if (isEn) "AI Album Art Studio" else "AI 앨범 커버 스튜디오",
+                tint = skin.accent,
+                modifier = Modifier.size(15.dp),
+              )
+              Text(
+                text =
+                  when {
+                    track.isAiGeneratedArt -> if (isEn) "Sample AI" else "AI 샘플"
+                    track.artworkUri.isNullOrBlank() -> if (isEn) "AI Cover" else "AI 커버"
+                    else -> if (isEn) "AI Art" else "AI 아트"
+                  },
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+              )
+            }
+          }
+
+          if (!showLyricsOverlay && !showAudioStatsOverlay) {
             SyncedLyricsHeadlinePill(
               lyricsState = lyricsState,
               positionMs = pb.positionMs,
               isEn = isEn,
-              onClick = { showLyricsOverlay = true },
+              onClick = {
+                showAudioStatsOverlay = false
+                showLyricsOverlay = true
+              },
               modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
             )
           }
@@ -210,6 +278,16 @@ fun NowPlayingScreen(
           onLoadLrcFile = onLoadLrcFile,
           onDismiss = { showLyricsOverlay = false },
           modifier = Modifier.fillMaxSize().padding(vertical = 4.dp),
+        )
+
+        AudioStatsOverlay(
+          visible = showAudioStatsOverlay,
+          stats = state.audioStreamStats,
+          audioFxStatus = state.audioFxStatus,
+          isPlaying = pb.isPlaying,
+          isEn = isEn,
+          onDismiss = { showAudioStatsOverlay = false },
+          modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         )
       }
 

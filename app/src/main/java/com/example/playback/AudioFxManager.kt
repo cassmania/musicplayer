@@ -1,17 +1,20 @@
 package com.example.playback
 
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.PresetReverb
 import android.media.audiofx.Virtualizer
+import android.os.Build
 import android.util.Log
 import androidx.media3.common.AuxEffectInfo
 import com.example.rust.RustAudioBridge
+import java.util.UUID
+import kotlin.math.ln
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlin.math.ln
 
 object EqHeadroomMath {
   fun computeHeadroomGain(bands10: FloatArray): Float {
@@ -54,6 +57,8 @@ data class Media3AudioFxStatus(
   val bassBoostSupported: Boolean = false,
   val virtualizerSupported: Boolean = false,
   val auxEffectId: Int = AuxEffectInfo.NO_AUX_EFFECT_ID,
+  val softwareVirtualizerActive: Boolean = false,
+  val softwareReverbActive: Boolean = false,
   val appliedBands10: List<Float> = List(10) { 0f },
   val headroomAttenuationDb: Float = 0f,
 )
@@ -72,13 +77,20 @@ object AudioFxTelemetry {
     }
   }
 
-  fun updateAppliedEq(enabled: Boolean, bands10: List<Float>) {
+  fun updateAppliedEq(
+    enabled: Boolean,
+    bands10: List<Float>,
+    softwareVirtualizerActive: Boolean = false,
+    softwareReverbActive: Boolean = false,
+  ) {
     val sanitized = List(10) { idx -> bands10.getOrElse(idx) { 0f }.coerceIn(-15f, 15f) }
     val headroomDb = if (enabled) EqHeadroomMath.computeHeadroomAttenuationDb(sanitized) else 0f
     _status.update {
       it.copy(
         appliedBands10 = if (enabled) sanitized else List(10) { 0f },
         headroomAttenuationDb = headroomDb,
+        softwareVirtualizerActive = enabled && softwareVirtualizerActive,
+        softwareReverbActive = enabled && softwareReverbActive,
       )
     }
   }
@@ -123,24 +135,69 @@ class AudioFxManager(
   private var boundSessionId: Int = 0
   private var hardwarePresets: List<String> = emptyList()
 
+  val hasHardwareVirtualizer: Boolean
+    get() = virtualizer != null
+
+  val hasHardwareReverb: Boolean
+    get() = presetReverb != null
+
   fun attachToSession(audioSessionId: Int) {
-    if (audioSessionId == 0 || audioSessionId == boundSessionId) return
+    if (audioSessionId <= 0 || audioSessionId == boundSessionId) return
     releaseEffectsOnly()
     boundSessionId = audioSessionId
-    runCatching {
-      val eq = Equalizer(0, audioSessionId)
-      equalizer = eq
-      val numPresets = eq.numberOfPresets.toInt().coerceAtLeast(0)
-      hardwarePresets =
-        (0 until numPresets).mapNotNull { idx ->
-          runCatching { eq.getPresetName(idx.toShort()) }.getOrNull()?.takeIf { it.isNotBlank() }
-        }
-      bassBoost = BassBoost(0, audioSessionId)
-      virtualizer = Virtualizer(0, audioSessionId)
-      presetReverb = PresetReverb(0, audioSessionId)
-    }.onFailure {
-      Log.w("AudioFxManager", "AudioEffect init partial or unsupported on emulator: ${it.message}")
+
+    val supportedTypes = querySupportedEffectTypes()
+    val emulator = isEmulatorDevice()
+
+    if (!equalizerUnsupported && AudioEffect.EFFECT_TYPE_EQUALIZER in supportedTypes) {
+      runCatching {
+        val eq = Equalizer(0, audioSessionId)
+        equalizer = eq
+        val numPresets = eq.numberOfPresets.toInt().coerceAtLeast(0)
+        hardwarePresets =
+          (0 until numPresets).mapNotNull { idx ->
+            runCatching { eq.getPresetName(idx.toShort()) }.getOrNull()?.takeIf { it.isNotBlank() }
+          }
+      }.onFailure {
+        equalizerUnsupported = true
+        equalizer = null
+        Log.w("AudioFxManager", "Equalizer unsupported on this session: ${it.message}")
+      }
     }
+
+    if (!bassBoostUnsupported && AudioEffect.EFFECT_TYPE_BASS_BOOST in supportedTypes) {
+      runCatching {
+        bassBoost = BassBoost(0, audioSessionId)
+      }.onFailure {
+        bassBoostUnsupported = true
+        bassBoost = null
+        Log.w("AudioFxManager", "BassBoost unsupported on this session: ${it.message}")
+      }
+    }
+
+    // Emulator AudioFlinger/HAL returns -38 (ENOSYS) and logs native JNI errors for Virtualizer
+    // and auxiliary PresetReverb; let Media3EqualizerAudioProcessor render spatial FX in PCM instead.
+    if (!emulator && !virtualizerUnsupported && AudioEffect.EFFECT_TYPE_VIRTUALIZER in supportedTypes) {
+      runCatching {
+        virtualizer = Virtualizer(0, audioSessionId)
+      }.onFailure {
+        virtualizerUnsupported = true
+        virtualizer = null
+        Log.w("AudioFxManager", "Virtualizer unsupported; using PCM stereo widener: ${it.message}")
+      }
+    }
+
+    // PresetReverb is an auxiliary effect and must attach to global output mix session 0 per AOSP contract.
+    if (!emulator && !reverbUnsupported && AudioEffect.EFFECT_TYPE_PRESET_REVERB in supportedTypes) {
+      runCatching {
+        presetReverb = PresetReverb(0, 0)
+      }.onFailure {
+        reverbUnsupported = true
+        presetReverb = null
+        Log.w("AudioFxManager", "PresetReverb unsupported; using PCM room reverb: ${it.message}")
+      }
+    }
+
     if (isTelemetryActive) publishTelemetry()
   }
 
@@ -212,7 +269,12 @@ class AudioFxManager(
     }
     if (isTelemetryActive) {
       AudioFxTelemetry.updateAuxEffectId(auxEffectInfo.effectId)
-      AudioFxTelemetry.updateAppliedEq(enabled = enabled, bands10 = bands10)
+      AudioFxTelemetry.updateAppliedEq(
+        enabled = enabled,
+        bands10 = bands10,
+        softwareVirtualizerActive = !hasHardwareVirtualizer && virtualizerStrength > 0,
+        softwareReverbActive = !hasHardwareReverb && reverbIndex > 0,
+      )
     }
     return auxEffectInfo
   }
@@ -221,7 +283,8 @@ class AudioFxManager(
     if (!isTelemetryActive) return
     val eqBands = runCatching { equalizer?.numberOfBands?.toInt() ?: 0 }.getOrDefault(0)
     val bbSupported = runCatching { bassBoost?.strengthSupported ?: false }.getOrDefault(false)
-    val virtSupported = runCatching { virtualizer?.strengthSupported ?: false }.getOrDefault(false)
+    val virtSupported =
+      runCatching { virtualizer?.strengthSupported ?: false }.getOrDefault(false)
     val revId =
       runCatching {
         val rev = presetReverb
@@ -261,6 +324,50 @@ class AudioFxManager(
         virtualizerSupported = false,
         auxEffectId = AuxEffectInfo.NO_AUX_EFFECT_ID,
       )
+    }
+  }
+
+  companion object {
+    @Volatile private var cachedEffectTypes: Set<UUID>? = null
+    @Volatile private var equalizerUnsupported: Boolean = false
+    @Volatile private var bassBoostUnsupported: Boolean = false
+    @Volatile private var virtualizerUnsupported: Boolean = false
+    @Volatile private var reverbUnsupported: Boolean = false
+
+    private fun querySupportedEffectTypes(): Set<UUID> {
+      cachedEffectTypes?.let { return it }
+      val queried =
+        runCatching {
+          AudioEffect.queryEffects()?.mapNotNull { it.type }?.toSet().orEmpty()
+        }.getOrDefault(emptySet())
+      if (queried.isNotEmpty()) {
+        cachedEffectTypes = queried
+      }
+      return queried
+    }
+
+    internal fun isEmulatorDevice(): Boolean {
+      val fingerprint = Build.FINGERPRINT.orEmpty().lowercase()
+      val model = Build.MODEL.orEmpty().lowercase()
+      val hardware = Build.HARDWARE.orEmpty().lowercase()
+      val product = Build.PRODUCT.orEmpty().lowercase()
+      val brand = Build.BRAND.orEmpty().lowercase()
+      val device = Build.DEVICE.orEmpty().lowercase()
+      return fingerprint.startsWith("generic") ||
+        fingerprint.startsWith("unknown") ||
+        fingerprint.contains("emulator") ||
+        model.contains("google_sdk") ||
+        model.contains("emulator") ||
+        model.contains("android sdk built for") ||
+        hardware.contains("goldfish") ||
+        hardware.contains("ranchu") ||
+        hardware.contains("cutf_cvm") ||
+        hardware.contains("vsoc") ||
+        product.startsWith("sdk") ||
+        product.startsWith("emulator") ||
+        product.contains("simulator") ||
+        product.contains("vbox") ||
+        (brand.startsWith("generic") && device.startsWith("generic"))
     }
   }
 }
