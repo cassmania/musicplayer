@@ -42,6 +42,7 @@ class MusicRepository(
 ) {
   private val trackDao = db.trackDao()
   private val libraryDao = db.libraryDao()
+  private val lyricsDao = db.lyricsDao()
   private val eqPresetDao = db.eqPresetDao()
   private val json = Json {
     ignoreUnknownKeys = true
@@ -53,11 +54,25 @@ class MusicRepository(
 
   val playlistsFlow: Flow<List<PlaylistItem>> =
     combine(libraryDao.observePlaylists(), libraryDao.observePlaylistRefs()) { lists, refs ->
-      lists.map { pl ->
+      val orderedLists =
+        lists.sortedWith(
+          compareBy<PlaylistEntity> {
+            when (it.name) {
+              SYSTEM_FOLDER_FAVORITES -> 0
+              SYSTEM_FOLDER_BELOVED -> 1
+              else -> 2
+            }
+          }.thenByDescending { it.createdAt },
+        )
+      orderedLists.map { pl ->
         PlaylistItem(
           id = pl.id,
           name = pl.name,
-          trackIds = refs.filter { it.playlistId == pl.id }.map { it.trackId },
+          trackIds =
+            refs
+              .filter { it.playlistId == pl.id }
+              .sortedBy { it.sortOrder }
+              .map { it.trackId },
         )
       }
     }
@@ -165,143 +180,52 @@ class MusicRepository(
       list.map { VideoItem(it.id, it.title, it.uriString, it.addedAt) }
     }
 
-  suspend fun seedDemoLibraryIfEmpty() = withContext(Dispatchers.IO) {
-    val pkg = context.packageName
-    val now = System.currentTimeMillis()
-    val dayMs = 86_400_000L
-    val demos =
-      listOf(
-        TrackEntity(
-          id = "demo_midnight_pulse",
-          title = "Midnight Pulse",
-          artist = "Sonata Core Lab",
-          album = "macOS Glass Sessions",
-          folderName = "Studio Vault",
-          genre = "Synthwave",
-          uriString = "android.resource://$pkg/${R.raw.sample_midnight_pulse}",
-          durationMs = 15_000L,
-          playCount = 479,
-          isFavorite = true,
-          lastPlayedAt = now - 60_000L,
-          dateAdded = now - 2 * 3_600_000L,
-          fallbackArtRes = R.drawable.img_album_midnight,
-        ),
-        TrackEntity(
-          id = "demo_crimson_echo",
-          title = "Crimson Echo",
-          artist = "Cupertino Waves",
-          album = "Acrylic Harmonics",
-          folderName = "Studio Vault",
-          genre = "Electronic",
-          uriString = "android.resource://$pkg/${R.raw.sample_crimson_echo}",
-          durationMs = 15_000L,
-          playCount = 467,
-          isFavorite = true,
-          lastPlayedAt = now - 180_000L,
-          dateAdded = now - 1 * dayMs,
-          fallbackArtRes = R.drawable.img_album_crimson,
-        ),
-        TrackEntity(
-          id = "demo_aurora_drift",
-          title = "Aurora Drift",
-          artist = "Sequoia Ensemble",
-          album = "Obsidian Tape",
-          folderName = "Ambient Vault",
-          genre = "Ambient",
-          uriString = "android.resource://$pkg/${R.raw.sample_aurora_drift}",
-          durationMs = 15_000L,
-          playCount = 430,
-          isFavorite = true,
-          lastPlayedAt = now - 300_000L,
-          dateAdded = now - 2 * dayMs,
-          fallbackArtRes = R.drawable.img_album_aurora,
-        ),
-        TrackEntity(
-          id = "demo_sequoia_breeze",
-          title = "Sequoia Breeze",
-          artist = "MacAmp Acoustic",
-          album = "macOS Glass Sessions",
-          folderName = "Studio Vault",
-          genre = "Acoustic",
-          uriString = "android.resource://$pkg/${R.raw.sample_sequoia_breeze}",
-          durationMs = 15_000L,
-          playCount = 359,
-          isFavorite = true,
-          lastPlayedAt = now - 480_000L,
-          dateAdded = now - 4 * dayMs,
-          fallbackArtRes = R.drawable.img_album_crimson,
-        ),
-        TrackEntity(
-          id = "demo_cupertino_night",
-          title = "Cupertino Night Drive",
-          artist = "Silicon Synth",
-          album = "Midnight Dock",
-          folderName = "Synth Vault",
-          genre = "Synthwave",
-          uriString = "android.resource://$pkg/${R.raw.sample_cupertino_night}",
-          durationMs = 15_000L,
-          playCount = 312,
-          isFavorite = false,
-          lastPlayedAt = now - 640_000L,
-          dateAdded = now - 6 * dayMs,
-          fallbackArtRes = R.drawable.img_album_midnight,
-        ),
-        TrackEntity(
-          id = "demo_velvet_vinyl",
-          title = "Velvet Vinyl Lounge",
-          artist = "Sonata Core Lab",
-          album = "Obsidian Tape",
-          folderName = "Ambient Vault",
-          genre = "Lounge",
-          uriString = "android.resource://$pkg/${R.raw.sample_velvet_vinyl}",
-          durationMs = 15_000L,
-          playCount = 248,
-          isFavorite = true,
-          lastPlayedAt = now - 820_000L,
-          dateAdded = now - 8 * dayMs,
-          fallbackArtRes = R.drawable.img_album_aurora,
-        ),
-        TrackEntity(
-          id = "demo_neon_dock",
-          title = "Neon Squircle Dock",
-          artist = "Cupertino Waves",
-          album = "Midnight Dock",
-          folderName = "Synth Vault",
-          genre = "Electronic",
-          uriString = "android.resource://$pkg/${R.raw.sample_neon_dock}",
-          durationMs = 15_000L,
-          playCount = 195,
-          isFavorite = false,
-          lastPlayedAt = now - 1_000_000L,
-          dateAdded = now - 11 * dayMs,
-          fallbackArtRes = R.drawable.img_album_midnight,
-        ),
-        TrackEntity(
-          id = "demo_glass_horizon",
-          title = "Glass Horizon",
-          artist = "Sequoia Ensemble",
-          album = "Acrylic Harmonics",
-          folderName = "Ambient Vault",
-          genre = "Ambient",
-          uriString = "android.resource://$pkg/${R.raw.sample_glass_horizon}",
-          durationMs = 15_000L,
-          playCount = 142,
-          isFavorite = false,
-          lastPlayedAt = now - 1_200_000L,
-          dateAdded = now - 14 * dayMs,
-          fallbackArtRes = R.drawable.img_album_aurora,
-        ),
-      )
-    val hadTracksBefore = trackDao.countTracks() > 0
-    trackDao.insertTracksIgnore(demos)
-    demos.forEach { trackDao.updateGenreIfUnknown(it.id, it.genre) }
-    if (!hadTracksBefore) {
-      val plId = libraryDao.insertPlaylist(PlaylistEntity(name = "macOS Chill Mix"))
-      demos.forEachIndexed { idx, track ->
-        libraryDao.insertPlaylistTrack(PlaylistTrackCrossRef(plId, track.id, idx))
+  suspend fun initializeLibraryWithoutDemoTracks() = withContext(Dispatchers.IO) {
+    val demoIds = BUILT_IN_DEMO_TRACK_IDS
+    trackDao.deleteBuiltInDemoTracks(
+      trackIds = demoIds,
+      rawUriPattern = "%/raw/sample_%",
+    )
+    libraryDao.deleteDemoPlaylistRefs(demoIds)
+    libraryDao.deleteEmptyStarterPlaylist(DEFAULT_DEMO_PLAYLIST_NAME)
+    lyricsDao.deleteLyricsForTracks(demoIds)
+    ensureSystemFolders()
+    ensureDefaultSmartPlaylists()
+  }
+
+  suspend fun ensureSystemFolders() = withContext(Dispatchers.IO) {
+    val baseTime = System.currentTimeMillis()
+    SYSTEM_FOLDER_NAMES.forEachIndexed { idx, name ->
+      if (libraryDao.getPlaylistByName(name) == null) {
+        libraryDao.insertPlaylist(
+          PlaylistEntity(
+            name = name,
+            createdAt = baseTime + idx,
+          ),
+        )
       }
     }
-    ensureDefaultSmartPlaylists()
+  }
+
+  companion object {
+    const val SYSTEM_FOLDER_FAVORITES = "즐겨찾기"
+    const val SYSTEM_FOLDER_BELOVED = "애청곡"
+    val SYSTEM_FOLDER_NAMES = listOf(SYSTEM_FOLDER_FAVORITES, SYSTEM_FOLDER_BELOVED)
+
+    fun isSystemFolderName(name: String): Boolean = name.trim() in SYSTEM_FOLDER_NAMES
+
+    private const val DEFAULT_DEMO_PLAYLIST_NAME = "macOS Chill Mix"
+    private val BUILT_IN_DEMO_TRACK_IDS =
+      listOf(
+        "demo_midnight_pulse",
+        "demo_crimson_echo",
+        "demo_aurora_drift",
+        "demo_sequoia_breeze",
+        "demo_cupertino_night",
+        "demo_velvet_vinyl",
+        "demo_neon_dock",
+        "demo_glass_horizon",
+      )
   }
 
   private suspend fun ensureDefaultSmartPlaylists() {
@@ -521,46 +445,154 @@ class MusicRepository(
       )
     }
 
-  suspend fun toggleFavorite(trackId: String) = trackDao.toggleFavorite(trackId)
+  suspend fun toggleFavorite(trackId: String) = withContext(Dispatchers.IO) {
+    val snapshot = trackDao.getAllTracksSnapshot().firstOrNull { it.id == trackId } ?: return@withContext
+    val nextFav = !snapshot.isFavorite
+    trackDao.setFavorite(trackId, nextFav)
+    val favPlaylist = libraryDao.getPlaylistByName(SYSTEM_FOLDER_FAVORITES) ?: return@withContext
+    if (nextFav) {
+      val existingRefs = libraryDao.getPlaylistRefsSnapshot(favPlaylist.id)
+      if (existingRefs.none { it.trackId == trackId }) {
+        val nextSortOrder = (existingRefs.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        libraryDao.insertPlaylistTrack(PlaylistTrackCrossRef(favPlaylist.id, trackId, nextSortOrder))
+      }
+    } else {
+      libraryDao.removeTrackFromPlaylist(favPlaylist.id, trackId)
+    }
+  }
 
   suspend fun recordTrackPlayed(trackId: String) {
     trackDao.recordPlay(trackId, System.currentTimeMillis())
   }
 
-  suspend fun createPlaylist(name: String, initialTrackIds: List<String> = emptyList()) {
-    val clean = name.trim()
-    if (clean.isEmpty()) return
-    val id = libraryDao.insertPlaylist(PlaylistEntity(name = clean))
-    initialTrackIds.forEachIndexed { index, trackId ->
-      libraryDao.insertPlaylistTrack(PlaylistTrackCrossRef(id, trackId, index))
+  suspend fun createPlaylist(name: String, initialTrackIds: List<String> = emptyList()) =
+    withContext(Dispatchers.IO) {
+      val clean = name.trim()
+      if (clean.isEmpty()) return@withContext
+      val existing = libraryDao.getPlaylistByName(clean)
+      val id = existing?.id ?: libraryDao.insertPlaylist(PlaylistEntity(name = clean))
+      if (initialTrackIds.isNotEmpty()) {
+        addTracksToPlaylist(id, initialTrackIds)
+      }
     }
-  }
 
   suspend fun addTrackToPlaylist(playlistId: Long, trackId: String) {
-    libraryDao.insertPlaylistTrack(PlaylistTrackCrossRef(playlistId, trackId, 0))
+    addTracksToPlaylist(playlistId, listOf(trackId))
   }
 
-  suspend fun deletePlaylist(playlistId: Long) {
-    libraryDao.deletePlaylist(playlistId)
-  }
+  suspend fun addTracksToPlaylist(playlistId: Long, trackIds: List<String>): Int =
+    withContext(Dispatchers.IO) {
+      if (trackIds.isEmpty()) return@withContext 0
+      val playlist = libraryDao.getPlaylistById(playlistId) ?: return@withContext 0
+      val existingRefs = libraryDao.getPlaylistRefsSnapshot(playlistId)
+      val existingIds = existingRefs.mapTo(mutableSetOf()) { it.trackId }
+      var nextSortOrder = (existingRefs.maxOfOrNull { it.sortOrder } ?: -1) + 1
+      val toAddIds = trackIds.distinct().filter { it !in existingIds }
+      if (toAddIds.isNotEmpty()) {
+        val refs =
+          toAddIds.map { trackId ->
+            PlaylistTrackCrossRef(
+              playlistId = playlistId,
+              trackId = trackId,
+              sortOrder = nextSortOrder++,
+            )
+          }
+        libraryDao.insertPlaylistTracks(refs)
+      }
+      if (playlist.name == SYSTEM_FOLDER_FAVORITES && trackIds.isNotEmpty()) {
+        trackDao.setTracksFavorite(trackIds.distinct(), true)
+      }
+      toAddIds.size
+    }
+
+  suspend fun removeTracksFromPlaylist(playlistId: Long, trackIds: List<String>) =
+    withContext(Dispatchers.IO) {
+      val cleanIds = trackIds.distinct()
+      if (cleanIds.isEmpty()) return@withContext
+      val playlist = libraryDao.getPlaylistById(playlistId)
+      libraryDao.removeTracksFromPlaylist(playlistId, cleanIds)
+      val remaining = libraryDao.getPlaylistRefsSnapshot(playlistId)
+      val reindexed =
+        remaining.mapIndexed { idx, ref ->
+          ref.copy(sortOrder = idx)
+        }
+      libraryDao.replacePlaylistTracks(playlistId, reindexed)
+      if (playlist?.name == SYSTEM_FOLDER_FAVORITES) {
+        trackDao.setTracksFavorite(cleanIds, false)
+      }
+    }
+
+  suspend fun reorderPlaylistTracks(playlistId: Long, orderedTrackIds: List<String>) =
+    withContext(Dispatchers.IO) {
+      val cleanIds = orderedTrackIds.distinct()
+      val refs =
+        cleanIds.mapIndexed { index, trackId ->
+          PlaylistTrackCrossRef(
+            playlistId = playlistId,
+            trackId = trackId,
+            sortOrder = index,
+          )
+        }
+      libraryDao.replacePlaylistTracks(playlistId, refs)
+    }
+
+  suspend fun deleteLibraryTracks(trackIds: List<String>) =
+    withContext(Dispatchers.IO) {
+      val cleanIds = trackIds.distinct()
+      if (cleanIds.isEmpty()) return@withContext
+      libraryDao.removeTracksFromAllPlaylists(cleanIds)
+      lyricsDao.deleteLyricsForTracks(cleanIds)
+      trackDao.deleteTracksByIds(cleanIds)
+    }
+
+  suspend fun deletePlaylist(playlistId: Long) =
+    withContext(Dispatchers.IO) {
+      val playlist = libraryDao.getPlaylistById(playlistId) ?: return@withContext
+      if (isSystemFolderName(playlist.name)) return@withContext
+      libraryDao.clearPlaylistTracks(playlistId)
+      libraryDao.deletePlaylist(playlistId)
+    }
 
   suspend fun importAudioUris(uris: List<Uri>, folderLabel: String = "Picked Files"): Int =
     withContext(Dispatchers.IO) {
-      val entities = mutableListOf<TrackEntity>()
-      uris.forEach { uri ->
-        runCatching {
-          context.contentResolver.takePersistableUriPermission(
-            uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION,
-          )
-        }
-        extractAudioMetadata(uri, folderLabel)?.let { entities.add(it) }
-      }
+      val entities = extractEntitiesFromUris(uris, folderLabel)
       if (entities.isNotEmpty()) {
         trackDao.insertTracksIgnore(entities)
       }
       entities.size
     }
+
+  suspend fun importAudioUrisToPlaylist(uris: List<Uri>, playlistId: Long): Int =
+    withContext(Dispatchers.IO) {
+      if (uris.isEmpty()) return@withContext 0
+      val playlist = libraryDao.getPlaylistById(playlistId)
+      val folderLabel = playlist?.name ?: "Picked Files"
+      val entities = extractEntitiesFromUris(uris, folderLabel)
+      if (entities.isEmpty()) return@withContext 0
+      val markedEntities =
+        if (playlist?.name == SYSTEM_FOLDER_FAVORITES) {
+          entities.map { it.copy(isFavorite = true) }
+        } else {
+          entities
+        }
+      trackDao.insertTracksIgnore(markedEntities)
+      addTracksToPlaylist(playlistId, markedEntities.map { it.id })
+      markedEntities.size
+    }
+
+  private fun extractEntitiesFromUris(uris: List<Uri>, folderLabel: String): List<TrackEntity> {
+    val entities = mutableListOf<TrackEntity>()
+    uris.forEach { uri ->
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(
+          uri,
+          Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        )
+      }
+      extractAudioMetadata(uri, folderLabel)?.let { entities.add(it) }
+    }
+    return entities
+  }
 
   suspend fun scanVaultTree(treeUri: Uri): Int =
     withContext(Dispatchers.IO) {

@@ -1,5 +1,6 @@
 package com.example.playback
 
+import com.example.model.CrossfadeCurve
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
@@ -13,6 +14,8 @@ data class CrossfadeStatus(
   val progress: Float = 0f,
   val fromTitle: String = "",
   val toTitle: String = "",
+  val curve: CrossfadeCurve = CrossfadeCurve.EQUAL_POWER,
+  val isManualTransition: Boolean = false,
 )
 
 object CrossfadeTelemetry {
@@ -34,6 +37,7 @@ object CrossfadeMath {
   const val MIN_DURATION_MS = 250
   const val MAX_DURATION_MS = 12_000
   const val DEFAULT_DURATION_MS = 4_000
+  const val MAX_MANUAL_SKIP_FADE_MS = 2_500L
 
   fun clampDurationMs(durationMs: Int): Int =
     durationMs.coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
@@ -50,6 +54,25 @@ object CrossfadeMath {
     val desiredMs = clampDurationMs(configuredMs).toLong()
     val maxAllowedMs = (trackDurationMs * 0.42f).toLong().coerceAtLeast(MIN_DURATION_MS.toLong())
     return min(desiredMs, maxAllowedMs)
+  }
+
+  fun computeManualSkipFadeMs(
+    configuredMs: Int,
+    currentRemainingMs: Long,
+    nextDurationMs: Long,
+  ): Long {
+    val base = min(clampDurationMs(configuredMs).toLong(), MAX_MANUAL_SKIP_FADE_MS)
+    var candidate = base
+    if (currentRemainingMs > 0L) {
+      if (currentRemainingMs < 350L) return 0L
+      candidate = min(candidate, (currentRemainingMs - 100L).coerceAtLeast(0L))
+    }
+    if (nextDurationMs > 0L) {
+      if (nextDurationMs < 2000L) return 0L
+      val nextCap = (nextDurationMs * 0.42f).toLong().coerceAtLeast(MIN_DURATION_MS.toLong())
+      candidate = min(candidate, nextCap)
+    }
+    return if (candidate >= MIN_DURATION_MS.toLong()) candidate else 0L
   }
 
   fun parseValidatedDurationMs(input: String): Int? {
@@ -74,14 +97,32 @@ object CrossfadeMath {
   }
 
   /** Equal-power fade-out gain: 1.0f -> 0.0f across [0f..1f]. */
-  fun outgoingGain(progress: Float): Float {
-    val t = progress.coerceIn(0f, 1f)
-    return cos(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
-  }
+  fun outgoingGain(progress: Float): Float = outgoingGain(progress, CrossfadeCurve.EQUAL_POWER)
 
   /** Equal-power fade-in gain: 0.0f -> 1.0f across [0f..1f]. */
-  fun incomingGain(progress: Float): Float {
+  fun incomingGain(progress: Float): Float = incomingGain(progress, CrossfadeCurve.EQUAL_POWER)
+
+  fun outgoingGain(progress: Float, curve: CrossfadeCurve): Float {
     val t = progress.coerceIn(0f, 1f)
-    return sin(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
+    return when (curve) {
+      CrossfadeCurve.EQUAL_POWER -> cos(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
+      CrossfadeCurve.LINEAR -> (1f - t).coerceIn(0f, 1f)
+      CrossfadeCurve.S_CURVE -> {
+        val smooth = t * t * (3f - 2f * t)
+        (1f - smooth).coerceIn(0f, 1f)
+      }
+    }
+  }
+
+  fun incomingGain(progress: Float, curve: CrossfadeCurve): Float {
+    val t = progress.coerceIn(0f, 1f)
+    return when (curve) {
+      CrossfadeCurve.EQUAL_POWER -> sin(t * (PI / 2.0)).toFloat().coerceIn(0f, 1f)
+      CrossfadeCurve.LINEAR -> t.coerceIn(0f, 1f)
+      CrossfadeCurve.S_CURVE -> {
+        val smooth = t * t * (3f - 2f * t)
+        smooth.coerceIn(0f, 1f)
+      }
+    }
   }
 }

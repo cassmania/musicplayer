@@ -154,10 +154,12 @@ fun SkinThemeScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
             ) {
               Text(
-                text = "MacAmp",
+                text = if (isEn) "Hera Music Player" else "헤라 뮤직 플레이어",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.Search, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))

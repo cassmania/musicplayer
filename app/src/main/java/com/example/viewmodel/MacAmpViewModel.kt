@@ -19,7 +19,9 @@ import com.example.data.MacAmpDatabase
 import com.example.data.MusicRepository
 import com.example.data.SettingsStore
 import com.example.lyrics.LyricsRepository
+import com.example.model.AudioFocusPolicy
 import com.example.model.BuiltinCatalog
+import com.example.model.CrossfadeCurve
 import com.example.model.EqPresetModel
 import com.example.model.GlassBlurIntensity
 import com.example.model.LanguageMode
@@ -37,8 +39,11 @@ import com.example.model.SmartPlaylistRuleType
 import com.example.model.SortOrder
 import com.example.model.TrackItem
 import com.example.model.VideoItem
+import com.example.model.VisualizerDisplayMode
 import com.example.ota.OtaCheckResult
 import com.example.ota.OtaUpdateManager
+import com.example.playback.AudioFocusStatus
+import com.example.playback.AudioFocusTelemetry
 import com.example.playback.AudioFxLiveBridge
 import com.example.playback.AudioFxTelemetry
 import com.example.playback.AudioStreamStats
@@ -75,6 +80,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
+data class RemovedQueueRecord(
+  val entry: QueueEntry,
+  val originalIndex: Int,
+)
+
 data class PlaybackUiState(
   val currentTrack: TrackItem? = null,
   val queue: List<TrackItem> = emptyList(),
@@ -88,6 +98,7 @@ data class PlaybackUiState(
   val shuffleEnabled: Boolean = false,
   val repeatMode: RepeatMode = RepeatMode.ALL,
   val sleepTimerRemainingSec: Int? = null,
+  val lastRemovedQueueItem: RemovedQueueRecord? = null,
 ) {
   val upcomingEntries: List<QueueEntry>
     get() =
@@ -160,6 +171,7 @@ data class MacAmpUiState(
   val audioFxStatus: Media3AudioFxStatus = Media3AudioFxStatus(),
   val crossfadeStatus: CrossfadeStatus = CrossfadeStatus(),
   val gainRampStatus: GainRampStatus = GainRampStatus(),
+  val audioFocusStatus: AudioFocusStatus = AudioFocusStatus(),
   val audioStreamStats: AudioStreamStats = AudioStreamStats(),
   val rustEngineBanner: String = RustAudioBridge.engineBanner(),
 ) {
@@ -189,7 +201,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   private val db = MacAmpDatabase.getInstance(application)
   private val settingsStore = SettingsStore(application)
   private val repository = MusicRepository(application, db, settingsStore)
-  private val lyricsRepository = LyricsRepository(db)
+  private val lyricsRepository = LyricsRepository(db, application)
   private val aiAlbumArtRepository: AiAlbumArtRepository = PlaceholderAiAlbumArtRepository()
   val otaManager = OtaUpdateManager(application, db, settingsStore)
 
@@ -201,6 +213,9 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   private val loadingFlagsFlow = MutableStateFlow(LoadingFlags())
   private val lyricsFlow = MutableStateFlow<LyricsState>(LyricsState.Idle)
   private val aiCoverArtFlow = MutableStateFlow<AiCoverArtState>(AiCoverArtState.Idle)
+  private val optimisticPlaylistOrderFlow = MutableStateFlow<Map<Long, List<String>>>(emptyMap())
+  val visualizerFrame: StateFlow<com.example.playback.VisualizerFrame> =
+    com.example.playback.VisualizerTelemetry.frame
 
   private var controllerFuture: ListenableFuture<MediaController>? = null
   private var mediaController: MediaController? = null
@@ -208,8 +223,9 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   private var lyricsFetchJob: Job? = null
   private var aiCoverJob: Job? = null
   private var eqPersistJob: Job? = null
+  private var playlistReorderPersistJob: Job? = null
+  private var activeSourcePlaylistId: Long? = null
   private var pendingPlayRequest: Triple<List<TrackItem>, Int, Boolean>? = null
-  private var hasAutoStarted = false
   private var pendingSeekHoldUntilMs = 0L
 
   private data class NavFilterState(
@@ -258,7 +274,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     val lyricsAndAi: Pair<LyricsState, AiCoverArtState>,
     val audioFx: Media3AudioFxStatus,
     val transitions: Pair<CrossfadeStatus, GainRampStatus>,
-    val streamStats: AudioStreamStats,
+    val streamAndFocus: Pair<AudioStreamStats, AudioFocusStatus>,
   )
 
   private val effectiveSettingsFlow =
@@ -275,9 +291,31 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       )
     }
 
+  private val resolvedPlaylistsFlow =
+    combine(repository.playlistsFlow, optimisticPlaylistOrderFlow) { playlists, overrides ->
+      if (overrides.isEmpty()) playlists
+      else playlists.map { pl ->
+        val customOrder = overrides[pl.id]
+        if (customOrder == null) {
+          pl
+        } else {
+          val currentSet = pl.trackIds.toSet()
+          val merged =
+            customOrder.filter { it in currentSet } +
+              pl.trackIds.filter { it !in customOrder }
+          pl.copy(trackIds = merged)
+        }
+      }
+    }
+
+  private val libraryWithPlaylistsFlow =
+    combine(libraryCombined, resolvedPlaylistsFlow) { lib, resolvedPlaylists ->
+      lib.copy(playlists = resolvedPlaylists)
+    }
+
   val uiState: StateFlow<MacAmpUiState> =
     combine(
-      libraryCombined,
+      libraryWithPlaylistsFlow,
       effectiveSettingsFlow,
       playbackFlow,
       navFilterFlow,
@@ -285,10 +323,13 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         otaFlow,
         loadingFlagsFlow,
         combine(lyricsFlow, aiCoverArtFlow) { lyrics, aiArt -> lyrics to aiArt },
-        combine(AudioFxTelemetry.status, AudioStreamStatsTelemetry.status) { fx, stream -> fx to stream },
+        combine(
+          AudioFxTelemetry.status,
+          combine(AudioStreamStatsTelemetry.status, AudioFocusTelemetry.status) { s, f -> s to f },
+        ) { fx, streamFocus -> fx to streamFocus },
         combine(CrossfadeTelemetry.status, GainRampTelemetry.status) { xfade, ramp -> xfade to ramp },
-      ) { ota, flags, lyricsAndAi, (audioFx, streamStats), transitions ->
-        AuxiliaryState(ota, flags, lyricsAndAi, audioFx, transitions, streamStats)
+      ) { ota, flags, lyricsAndAi, (audioFx, streamAndFocus), transitions ->
+        AuxiliaryState(ota, flags, lyricsAndAi, audioFx, transitions, streamAndFocus)
       },
     ) { lib, settings, playback, nav, aux ->
       val tracksById = lib.tracks.associateBy { it.id }
@@ -339,7 +380,8 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         audioFxStatus = aux.audioFx,
         crossfadeStatus = aux.transitions.first,
         gainRampStatus = gainRamp,
-        audioStreamStats = aux.streamStats,
+        audioFocusStatus = aux.streamAndFocus.second,
+        audioStreamStats = aux.streamAndFocus.first,
       )
     }.stateIn(
       scope = viewModelScope,
@@ -349,12 +391,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
 
   init {
     viewModelScope.launch {
-      repository.seedDemoLibraryIfEmpty()
-      val seeded = repository.tracksFlow.first()
-      if (seeded.isNotEmpty() && !hasAutoStarted) {
-        hasAutoStarted = true
-        playTracks(seeded, startIndex = 0, shuffle = false)
-      }
+      repository.initializeLibraryWithoutDemoTracks()
       val settings = settingsStore.settingsFlow.first()
       checkOtaUpdates(silent = true, customUrl = settings.customOtaFeedUrl, bundleVer = settings.installedBundleVersion)
     }
@@ -566,7 +603,31 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun playTracks(tracks: List<TrackItem>, startIndex: Int = 0, shuffle: Boolean = false) {
+    playTracksInternal(tracks = tracks, startIndex = startIndex, shuffle = shuffle, sourcePlaylistId = null)
+  }
+
+  fun playPlaylistTracks(
+    playlistId: Long,
+    tracks: List<TrackItem>,
+    startIndex: Int = 0,
+    shuffle: Boolean = false,
+  ) {
+    playTracksInternal(
+      tracks = tracks,
+      startIndex = startIndex,
+      shuffle = shuffle,
+      sourcePlaylistId = playlistId,
+    )
+  }
+
+  private fun playTracksInternal(
+    tracks: List<TrackItem>,
+    startIndex: Int,
+    shuffle: Boolean,
+    sourcePlaylistId: Long?,
+  ) {
     if (tracks.isEmpty()) return
+    activeSourcePlaylistId = sourcePlaylistId
     val baseQueue = QueueManager.createQueue(tracks, startIndex)
     val qState =
       if (shuffle) {
@@ -663,13 +724,15 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     if (index !in current.queueEntries.indices || index == current.currentQueueIndex) {
       return
     }
-    val removedTitle = current.queueEntries[index].track.title
+    val removedEntry = current.queueEntries[index]
+    val removedTitle = removedEntry.track.title
     val updated = QueueManager.removeItem(current.queueEntries, current.currentQueueIndex, index)
     playbackFlow.update {
       it.copy(
         queue = updated.tracks,
         queueEntries = updated.entries,
         currentQueueIndex = updated.currentIndex,
+        lastRemovedQueueItem = RemovedQueueRecord(entry = removedEntry, originalIndex = index),
       )
     }
     pendingPlayRequest =
@@ -688,6 +751,40 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     showMessage(
       if (isEn) "Removed \"$removedTitle\" from queue" else "'$removedTitle' 곡을 대기열에서 제거했습니다",
     )
+  }
+
+  fun undoRemoveQueueItem() {
+    val current = playbackFlow.value
+    val record = current.lastRemovedQueueItem ?: return
+    val targetIndex = record.originalIndex.coerceIn(0, current.queueEntries.size)
+    val updated =
+      QueueManager.insertAt(
+        entries = current.queueEntries,
+        currentIndex = current.currentQueueIndex,
+        entry = record.entry,
+        targetIndex = targetIndex,
+      )
+    playbackFlow.update {
+      it.copy(
+        queue = updated.tracks,
+        queueEntries = updated.entries,
+        currentQueueIndex = updated.currentIndex,
+        lastRemovedQueueItem = null,
+      )
+    }
+    pendingPlayRequest =
+      pendingPlayRequest?.let { Triple(updated.tracks, updated.currentIndex, it.third) }
+
+    mediaController?.let { controller ->
+      if (controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+        val safeInsert = targetIndex.coerceIn(0, controller.mediaItemCount)
+        controller.addMediaItem(safeInsert, record.entry.track.toMediaItem())
+      }
+    }
+  }
+
+  fun dismissRemovedQueueBanner() {
+    playbackFlow.update { it.copy(lastRemovedQueueItem = null) }
   }
 
   fun clearUpcomingQueue() {
@@ -824,19 +921,28 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
 
   fun togglePlayPause() {
     val controller = mediaController
-    val current = uiState.value.playback.currentTrack
+    val state = uiState.value
+    val current = state.playback.currentTrack
+    val list = state.tracks
     if (controller == null) {
-      val list = uiState.value.tracks
       if (list.isNotEmpty()) {
         val idx = current?.let { c -> list.indexOfFirst { it.id == c.id } }?.coerceAtLeast(0) ?: 0
-        pendingPlayRequest = Triple(list, idx, false)
+        pendingPlayRequest = Triple(list, idx, state.playback.shuffleEnabled)
+      } else {
+        showEmptyLibraryPlaybackHint()
       }
       return
     }
-    if (controller.mediaItemCount == 0 && current != null) {
-      val list = uiState.value.tracks.ifEmpty { listOf(current) }
-      val idx = list.indexOfFirst { it.id == current.id }.coerceAtLeast(0)
-      playTracks(list, idx)
+    if (controller.mediaItemCount == 0) {
+      if (current != null) {
+        val queueOrLibrary = list.ifEmpty { listOf(current) }
+        val idx = queueOrLibrary.indexOfFirst { it.id == current.id }.coerceAtLeast(0)
+        playTracks(queueOrLibrary, idx, state.playback.shuffleEnabled)
+      } else if (list.isNotEmpty()) {
+        playTracks(list, 0, state.playback.shuffleEnabled)
+      } else {
+        showEmptyLibraryPlaybackHint()
+      }
       return
     }
     when (GainRampTelemetry.status.value.phase) {
@@ -857,6 +963,8 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       } else if (activeList.isNotEmpty()) {
         val idx = activeList.indexOfFirst { it.id == state.playback.currentTrack?.id }.coerceAtLeast(0)
         playTracks(activeList, (idx + 1) % activeList.size, state.playback.shuffleEnabled)
+      } else {
+        showEmptyLibraryPlaybackHint()
       }
       return
     }
@@ -869,6 +977,8 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       playExistingQueueAt(0)
     } else if (activeList.isNotEmpty()) {
       playTracks(activeList, 0, state.playback.shuffleEnabled)
+    } else {
+      showEmptyLibraryPlaybackHint()
     }
   }
 
@@ -895,6 +1005,8 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         val idx = activeList.indexOfFirst { it.id == state.playback.currentTrack?.id }.coerceAtLeast(0)
         val prevIdx = if (idx - 1 < 0) activeList.lastIndex else idx - 1
         playTracks(activeList, prevIdx, state.playback.shuffleEnabled)
+      } else {
+        showEmptyLibraryPlaybackHint()
       }
       return
     }
@@ -911,12 +1023,23 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       val idx = activeList.indexOfFirst { it.id == state.playback.currentTrack?.id }.coerceAtLeast(0)
       val prevIdx = if (idx - 1 < 0) activeList.lastIndex else idx - 1
       playTracks(activeList, prevIdx, state.playback.shuffleEnabled)
+    } else {
+      showEmptyLibraryPlaybackHint()
     }
   }
 
+  private fun showEmptyLibraryPlaybackHint() {
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    showMessage(
+      if (isEn) "Scan a music folder or pick audio files first"
+      else "먼저 음악 폴더를 스캔하거나 오디오 파일을 추가하세요",
+    )
+  }
+
   fun seekTo(positionMs: Long) {
-    val clamped = positionMs.coerceAtLeast(0L)
     val dur = playbackFlow.value.durationMs
+    if (playbackFlow.value.currentTrack == null && dur <= 0L) return
+    val clamped = positionMs.coerceAtLeast(0L)
     val bounded = if (dur > 0L) clamped.coerceAtMost(dur) else clamped
     pendingSeekHoldUntilMs = System.nanoTime() / 1_000_000L + 350L
     mediaController?.seekTo(bounded)
@@ -1078,12 +1201,119 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   fun toggleMultiSelectMode() =
     navFilterFlow.update { it.copy(isMultiSelectMode = !it.isMultiSelectMode, selectedTrackIds = emptySet()) }
 
+  fun enterMultiSelectMode(initialTrackId: String? = null) =
+    navFilterFlow.update {
+      val nextIds =
+        if (initialTrackId != null) it.selectedTrackIds + initialTrackId
+        else it.selectedTrackIds
+      it.copy(isMultiSelectMode = true, selectedTrackIds = nextIds)
+    }
+
+  fun exitMultiSelectMode() =
+    navFilterFlow.update { it.copy(isMultiSelectMode = false, selectedTrackIds = emptySet()) }
+
   fun toggleTrackSelection(trackId: String) =
     navFilterFlow.update { state ->
       val next = state.selectedTrackIds.toMutableSet()
       if (!next.add(trackId)) next.remove(trackId)
       state.copy(selectedTrackIds = next)
     }
+
+  fun deselectTrack(trackId: String) =
+    navFilterFlow.update { state ->
+      state.copy(selectedTrackIds = state.selectedTrackIds - trackId)
+    }
+
+  fun selectAllTracks(trackIds: List<String>) =
+    navFilterFlow.update { state ->
+      state.copy(isMultiSelectMode = true, selectedTrackIds = trackIds.toSet())
+    }
+
+  fun clearTrackSelection() =
+    navFilterFlow.update { state ->
+      state.copy(selectedTrackIds = emptySet())
+    }
+
+  fun deleteSelectedLibraryTracks() {
+    val selected = navFilterFlow.value.selectedTrackIds.toList()
+    if (selected.isEmpty()) return
+    val deletedSet = selected.toSet()
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    viewModelScope.launch {
+      repository.deleteLibraryTracks(selected)
+      reconcilePlaybackAfterTrackDeletion(deletedSet)
+      navFilterFlow.update { it.copy(selectedTrackIds = emptySet(), isMultiSelectMode = false) }
+      showMessage(
+        if (isEn) "Deleted ${selected.size} track(s)" else "${selected.size}곡을 삭제했습니다",
+      )
+    }
+  }
+
+  fun deleteLibraryTracks(trackIds: List<String>) {
+    val distinctIds = trackIds.distinct()
+    if (distinctIds.isEmpty()) return
+    val deletedSet = distinctIds.toSet()
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    viewModelScope.launch {
+      repository.deleteLibraryTracks(distinctIds)
+      reconcilePlaybackAfterTrackDeletion(deletedSet)
+      navFilterFlow.update { state ->
+        state.copy(selectedTrackIds = state.selectedTrackIds - deletedSet)
+      }
+      showMessage(
+        if (isEn) "Deleted ${distinctIds.size} track(s)" else "${distinctIds.size}곡을 삭제했습니다",
+      )
+    }
+  }
+
+  private fun reconcilePlaybackAfterTrackDeletion(deletedIds: Set<String>) {
+    val current = playbackFlow.value
+    if (current.queueEntries.none { it.track.id in deletedIds } &&
+      current.currentTrack?.id !in deletedIds
+    ) {
+      return
+    }
+    val remainingUnshuffled =
+      QueueManager.removeTracksByIds(current.unshuffledQueueEntries, 0, deletedIds)
+    val remainingQueue =
+      QueueManager.removeTracksByIds(
+        entries = current.queueEntries,
+        currentIndex = current.currentQueueIndex,
+        deletedIds = deletedIds,
+      )
+    val wasCurrentDeleted = current.currentTrack?.id in deletedIds
+    val nextTrack = remainingQueue.currentEntry?.track
+    playbackFlow.update {
+      it.copy(
+        currentTrack = nextTrack,
+        queue = remainingQueue.tracks,
+        queueEntries = remainingQueue.entries,
+        unshuffledQueueEntries = remainingUnshuffled.entries,
+        currentQueueIndex = remainingQueue.currentIndex,
+        isPlaying = if (remainingQueue.entries.isEmpty()) false else it.isPlaying,
+        positionMs = if (wasCurrentDeleted) 0L else it.positionMs,
+        durationMs = nextTrack?.durationMs ?: 0L,
+      )
+    }
+    mediaController?.let { controller ->
+      if (remainingQueue.entries.isEmpty()) {
+        controller.stop()
+        controller.clearMediaItems()
+      } else if (wasCurrentDeleted) {
+        val wasPlaying = controller.isPlaying
+        controller.setMediaItems(remainingQueue.tracks.map { it.toMediaItem() }, remainingQueue.currentIndex, 0L)
+        controller.prepare()
+        if (wasPlaying) controller.play()
+      } else if (controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+        for (i in (controller.mediaItemCount - 1) downTo 0) {
+          val id = controller.getMediaItemAt(i).mediaId
+          if (id in deletedIds) {
+            controller.removeMediaItem(i)
+          }
+        }
+      }
+    }
+  }
 
   fun toggleFavorite(trackId: String) {
     viewModelScope.launch { repository.toggleFavorite(trackId) }
@@ -1102,6 +1332,81 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       repository.addTrackToPlaylist(playlistId, trackId)
       showMessage("재생목록에 추가했습니다")
     }
+  }
+
+  fun addTracksToPlaylist(playlistId: Long, trackIds: List<String>) {
+    if (trackIds.isEmpty()) return
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    viewModelScope.launch {
+      val added = repository.addTracksToPlaylist(playlistId, trackIds)
+      val folderName = uiState.value.playlists.firstOrNull { it.id == playlistId }?.name ?: ""
+      showMessage(
+        if (isEn) "Added $added track(s) to $folderName"
+        else "'$folderName' 폴더에 ${added}곡을 추가했습니다",
+      )
+    }
+  }
+
+  fun removeTracksFromPlaylist(playlistId: Long, trackIds: List<String>) {
+    if (trackIds.isEmpty()) return
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    viewModelScope.launch {
+      repository.removeTracksFromPlaylist(playlistId, trackIds)
+      optimisticPlaylistOrderFlow.update { map ->
+        val existing = map[playlistId] ?: return@update map
+        map + (playlistId to existing.filterNot { it in trackIds })
+      }
+      showMessage(
+        if (isEn) "Removed ${trackIds.size} track(s) from folder"
+        else "폴더에서 ${trackIds.size}곡을 삭제했습니다",
+      )
+    }
+  }
+
+  fun movePlaylistTrack(playlistId: Long, fromIndex: Int, toIndex: Int) {
+    val playlist = uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+    val newIds = QueueManager.moveTrackId(playlist.trackIds, fromIndex, toIndex)
+    if (newIds == playlist.trackIds) return
+
+    optimisticPlaylistOrderFlow.update { it + (playlistId to newIds) }
+
+    // Keep live playback order synchronized if this folder is actively playing (unshuffled)
+    if (activeSourcePlaylistId == playlistId && !playbackFlow.value.shuffleEnabled) {
+      val current = playbackFlow.value
+      val synced =
+        QueueManager.reorderQueueEntriesToMatchIds(
+          entries = current.queueEntries,
+          currentIndex = current.currentQueueIndex,
+          orderedTrackIds = newIds,
+        )
+      playbackFlow.update {
+        it.copy(
+          queue = synced.tracks,
+          queueEntries = synced.entries,
+          currentQueueIndex = synced.currentIndex,
+        )
+      }
+      mediaController?.let { controller ->
+        if (
+          controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS) &&
+            fromIndex in 0 until controller.mediaItemCount &&
+            toIndex in 0 until controller.mediaItemCount &&
+            controller.mediaItemCount == current.queueEntries.size
+        ) {
+          controller.moveMediaItem(fromIndex, toIndex)
+        }
+      }
+    }
+
+    playlistReorderPersistJob?.cancel()
+    playlistReorderPersistJob =
+      viewModelScope.launch {
+        delay(120L)
+        repository.reorderPlaylistTracks(playlistId, newIds)
+        optimisticPlaylistOrderFlow.update { map ->
+          if (map[playlistId] == newIds) map - playlistId else map
+        }
+      }
   }
 
   fun deletePlaylist(playlistId: Long) {
@@ -1152,13 +1457,27 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun importAudioFiles(uris: List<Uri>) {
+  fun importAudioFiles(uris: List<Uri>, targetPlaylistId: Long? = null) {
     if (uris.isEmpty()) return
+    val isEn = uiState.value.settings.language == LanguageMode.EN
     viewModelScope.launch {
       loadingFlagsFlow.update { it.copy(isScanning = true) }
-      val added = repository.importAudioUris(uris)
-      loadingFlagsFlow.update { it.copy(isScanning = false) }
-      showMessage("${added}곡을 라이브러리에 추가했습니다")
+      if (targetPlaylistId != null) {
+        val added = repository.importAudioUrisToPlaylist(uris, targetPlaylistId)
+        loadingFlagsFlow.update { it.copy(isScanning = false) }
+        val folderName = uiState.value.playlists.firstOrNull { it.id == targetPlaylistId }?.name ?: ""
+        showMessage(
+          if (isEn) "Added $added audio file(s) to $folderName"
+          else "'$folderName' 폴더에 ${added}곡을 추가했습니다",
+        )
+      } else {
+        val added = repository.importAudioUris(uris)
+        loadingFlagsFlow.update { it.copy(isScanning = false) }
+        showMessage(
+          if (isEn) "Added $added track(s) to library"
+          else "${added}곡을 라이브러리에 추가했습니다",
+        )
+      }
     }
   }
 
@@ -1402,6 +1721,10 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun setConcurrentPlayback(v: Boolean) = viewModelScope.launch { settingsStore.setConcurrentPlayback(v) }
+
+  fun setAudioFocusPolicy(policy: AudioFocusPolicy) =
+    viewModelScope.launch { settingsStore.setAudioFocusPolicy(policy) }
+
   fun setCrossfade(enabled: Boolean, durationMs: Int? = null) =
     viewModelScope.launch {
       settingsStore.setCrossfade(enabled, durationMs?.let(CrossfadeMath::clampDurationMs))
@@ -1412,6 +1735,12 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       val clamped = CrossfadeMath.clampDurationMs(durationMs)
       settingsStore.setCrossfade(enabled = uiState.value.settings.crossfadeEnabled, durationMs = clamped)
     }
+
+  fun setCrossfadeCurve(curve: CrossfadeCurve) =
+    viewModelScope.launch { settingsStore.setCrossfadeCurve(curve) }
+
+  fun setCrossfadeOnManualSkip(enabled: Boolean) =
+    viewModelScope.launch { settingsStore.setCrossfadeOnManualSkip(enabled) }
 
   fun setGapless(v: Boolean) {
     viewModelScope.launch { settingsStore.setGapless(v) }
@@ -1468,6 +1797,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   fun setPauseOnDisconnect(v: Boolean) = viewModelScope.launch { settingsStore.setPauseOnDisconnect(v) }
   fun setNotifications(v: Boolean) = viewModelScope.launch { settingsStore.setNotifications(v) }
   fun setDockFloatingGlow(v: Boolean) = viewModelScope.launch { settingsStore.setDockFloatingGlow(v) }
+  fun setVisualizerMode(mode: VisualizerDisplayMode) = viewModelScope.launch { settingsStore.setVisualizerMode(mode) }
   fun setLanguage(lang: LanguageMode) = viewModelScope.launch { settingsStore.setLanguage(lang) }
   fun setCustomOtaUrl(url: String) = viewModelScope.launch { settingsStore.setCustomOtaFeedUrl(url) }
 

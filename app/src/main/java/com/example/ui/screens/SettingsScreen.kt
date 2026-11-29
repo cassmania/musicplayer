@@ -63,7 +63,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.model.AudioFocusPolicy
+import com.example.model.CrossfadeCurve
 import com.example.model.LanguageMode
+import com.example.playback.AudioFocusState
 import com.example.playback.CrossfadeMath
 import com.example.playback.PauseResumeGainRampMath
 import com.example.ui.components.SubScreenTopBar
@@ -85,9 +88,12 @@ fun SettingsScreen(
   onOpenSleepTimer: () -> Unit,
   onOpenEqualizer: () -> Unit,
   onToggleConcurrent: (Boolean) -> Unit,
+  onAudioFocusPolicyChange: (AudioFocusPolicy) -> Unit = {},
   onOpenCrossfadeSettings: () -> Unit,
   onToggleCrossfade: (Boolean) -> Unit,
   onCrossfadeDurationMsChange: (Int) -> Unit,
+  onCrossfadeCurveChange: (CrossfadeCurve) -> Unit = {},
+  onToggleCrossfadeOnManualSkip: (Boolean) -> Unit = {},
   onToggleGapless: (Boolean) -> Unit,
   onTogglePauseResumeFade: (Boolean) -> Unit,
   onPauseRampDurationMsChange: (Int) -> Unit,
@@ -248,15 +254,107 @@ fun SettingsScreen(
           subtitle = if (isEn) "Allow playback while using other audio apps" else "다른 앱 사용 중에도 음악 재생 허용",
           checked = s.concurrentPlayback,
           onCheckedChange = onToggleConcurrent,
+          switchModifier = Modifier.testTag("settings_concurrent_switch"),
         )
+        Column(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .padding(start = 58.dp, end = 18.dp, bottom = 10.dp)
+              .clip(RoundedCornerShape(14.dp))
+              .background(Color.White.copy(alpha = 0.05f))
+              .border(0.8.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+              .padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          val focusStateLabel =
+            when (state.audioFocusStatus.state) {
+              AudioFocusState.FOCUSED -> if (isEn) "Focused" else "포커스 활성"
+              AudioFocusState.DUCKED -> if (isEn) "Ducked" else "볼륨 낮춤"
+              AudioFocusState.PAUSED_TRANSIENT -> if (isEn) "Transient Pause" else "일시 중단"
+              AudioFocusState.PAUSED_PERMANENT -> if (isEn) "Focus Lost" else "포커스 손실"
+              AudioFocusState.CONCURRENT_MIX -> if (isEn) "Concurrent" else "동시 재생"
+              AudioFocusState.IDLE -> if (isEn) "Idle" else "대기 중"
+            }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = if (isEn) "Media3 Audio Focus" else "Media3 오디오 포커스 정책",
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.SemiBold,
+              color = TextPrimary,
+            )
+            Box(
+              modifier =
+                Modifier
+                  .clip(CircleShape)
+                  .background(accent.copy(alpha = 0.22f))
+                  .padding(horizontal = 8.dp, vertical = 3.dp)
+                  .testTag("settings_audio_focus_badge"),
+            ) {
+              Text(
+                text = focusStateLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            AudioFocusPolicy.entries.forEach { policy ->
+              val selected = s.audioFocusPolicy == policy
+              val shortLabel =
+                when (policy) {
+                  AudioFocusPolicy.PAUSE_AND_DUCK -> if (isEn) "Pause/Duck" else "정지·낮춤"
+                  AudioFocusPolicy.PAUSE_ON_ALL -> if (isEn) "Pause All" else "모두 정지"
+                  AudioFocusPolicy.CONCURRENT_MIX -> if (isEn) "Mix" else "동시 믹스"
+                }
+              Box(
+                modifier =
+                  Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f))
+                    .border(
+                      width = 0.8.dp,
+                      color = if (selected) accent else Color.White.copy(alpha = 0.12f),
+                      shape = RoundedCornerShape(12.dp),
+                    )
+                    .clickable { onAudioFocusPolicyChange(policy) }
+                    .testTag("settings_focus_policy_${policy.name.lowercase()}"),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = shortLabel,
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                  color = if (selected) Color.White else TextSecondary,
+                )
+              }
+            }
+          }
+          Text(
+            text = if (isEn) s.audioFocusPolicy.descriptionEn else s.audioFocusPolicy.descriptionKo,
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+        }
       }
       item {
+        val curveShort = if (isEn) s.crossfadeCurve.labelEn else s.crossfadeCurve.labelKo
         SettingsToggleRow(
           icon = Icons.Rounded.GraphicEq,
           title = if (isEn) "Crossfade" else "크로스페이드",
           subtitle =
-            if (isEn) "Overlap tracks with an equal-power ${s.crossfadeDurationMs}ms transition"
-            else "현재 곡이 서서히 사라지며 다음 곡과 ${s.crossfadeDurationMs}ms 동안 자연스럽게 겹쳐집니다",
+            if (isEn) "Overlap tracks with $curveShort ${s.crossfadeDurationMs}ms transition"
+            else "$curveShort 곡선으로 ${s.crossfadeDurationMs}ms 동안 두 트랙이 부드럽게 겹쳐집니다",
           checked = s.crossfadeEnabled,
           onCheckedChange = onToggleCrossfade,
           switchModifier = Modifier.testTag("settings_crossfade_switch"),
@@ -265,8 +363,8 @@ fun SettingsScreen(
           icon = Icons.Rounded.Tune,
           title = if (isEn) "Crossfade Duration Menu (ms)" else "크로스페이드 밀리초(ms) 상세 설정",
           subtitle =
-            if (isEn) "Configure exact timing in ms · Current: ${s.crossfadeDurationMs} ms"
-            else "밀리초 단위 전환 길이 직접 입력 및 곡선 미리보기 · 현재 ${s.crossfadeDurationMs} ms",
+            if (isEn) "Curve, manual skip & ms timing · Current: ${s.crossfadeDurationMs} ms ($curveShort)"
+            else "곡선 · 수동 넘김 · ms 길이 설정 · 현재 ${s.crossfadeDurationMs} ms ($curveShort)",
           onClick = onOpenCrossfadeSettings,
           modifier = Modifier.testTag("settings_open_crossfade_menu"),
         )
@@ -344,6 +442,67 @@ fun SettingsScreen(
                   )
                 }
               }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              CrossfadeCurve.entries.forEach { curve ->
+                val selected = s.crossfadeCurve == curve
+                Box(
+                  modifier =
+                    Modifier
+                      .weight(1f)
+                      .heightIn(min = 48.dp)
+                      .clip(RoundedCornerShape(12.dp))
+                      .background(if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f))
+                      .border(
+                        width = 0.8.dp,
+                        color = if (selected) accent else Color.White.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                      )
+                      .clickable { onCrossfadeCurveChange(curve) }
+                      .testTag("settings_crossfade_curve_${curve.name.lowercase()}"),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Text(
+                    text = if (isEn) curve.labelEn else curve.labelKo,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) Color.White else TextSecondary,
+                  )
+                }
+              }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(10.dp))
+                  .clickable { onToggleCrossfadeOnManualSkip(!s.crossfadeOnManualSkip) }
+                  .padding(vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = if (isEn) "Crossfade on manual Next/Prev skip" else "다음/이전 수동 넘김 시 크로스페이드",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextPrimary,
+                modifier = Modifier.weight(1f),
+              )
+              Switch(
+                checked = s.crossfadeOnManualSkip,
+                onCheckedChange = onToggleCrossfadeOnManualSkip,
+                colors =
+                  SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = accent,
+                    uncheckedThumbColor = Color(0xFFB0B7C3),
+                    uncheckedTrackColor = Color(0xFF3E424B),
+                  ),
+                modifier = Modifier.testTag("settings_crossfade_manual_skip_switch"),
+              )
             }
           }
         }

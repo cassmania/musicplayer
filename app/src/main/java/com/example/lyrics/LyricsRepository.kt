@@ -1,5 +1,6 @@
 package com.example.lyrics
 
+import android.content.Context
 import com.example.data.LyricsCacheEntity
 import com.example.data.MacAmpDatabase
 import com.example.model.LyricLine
@@ -111,10 +112,28 @@ object LrcParser {
     }
     return active
   }
+
+  fun lineProgressFraction(
+    lines: List<LyricLine>,
+    activeIndex: Int,
+    positionMs: Long,
+  ): Float {
+    if (activeIndex !in lines.indices) return 0f
+    val startMs = lines[activeIndex].timestampMs ?: return 0f
+    val nextStartMs =
+      lines
+        .drop(activeIndex + 1)
+        .firstOrNull { it.timestampMs != null && it.timestampMs > startMs }
+        ?.timestampMs
+        ?: (startMs + 4500L)
+    val span = (nextStartMs - startMs).coerceAtLeast(300L)
+    return ((positionMs - startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+  }
 }
 
 class LyricsRepository(
   private val db: MacAmpDatabase,
+  private val context: Context? = null,
 ) {
   private val json = Json { ignoreUnknownKeys = true }
   private val httpClient =
@@ -147,17 +166,7 @@ class LyricsRepository(
         if (cached != null) {
           return@withContext cached.toLoadedState(track.id)
         }
-        val sidecar = LrcParser.findSiblingLrcFile(track.uriString)
-        if (sidecar != null) {
-          val rawSidecar = runCatching { sidecar.readText() }.getOrNull().orEmpty()
-          if (rawSidecar.isNotBlank()) {
-            return@withContext importLocalLrcText(
-              track = track,
-              rawContent = rawSidecar,
-              sourceLabel = "Local .lrc",
-            )
-          }
-        }
+        loadLocalOrEmbeddedLyrics(track)?.let { return@withContext it }
       }
 
       try {
@@ -170,6 +179,9 @@ class LyricsRepository(
           ) ?: queryLrcLibSearch(title = queryTitle, artist = queryArtist)
 
         if (matched == null) {
+          if (!isCustomQuery) {
+            loadLocalOrEmbeddedLyrics(track)?.let { return@withContext it }
+          }
           return@withContext LyricsState.NotFound(
             trackId = track.id,
             queryTitle = queryTitle,
@@ -180,6 +192,9 @@ class LyricsRepository(
         val hasSynced = !matched.syncedLyrics.isNullOrBlank()
         val hasPlain = !matched.plainLyrics.isNullOrBlank()
         if (!hasSynced && !hasPlain && !matched.instrumental) {
+          if (!isCustomQuery) {
+            loadLocalOrEmbeddedLyrics(track)?.let { return@withContext it }
+          }
           return@withContext LyricsState.NotFound(
             trackId = track.id,
             queryTitle = queryTitle,
@@ -203,6 +218,9 @@ class LyricsRepository(
       } catch (ce: CancellationException) {
         throw ce
       } catch (io: IOException) {
+        if (!isCustomQuery) {
+          loadLocalOrEmbeddedLyrics(track)?.let { return@withContext it }
+        }
         LyricsState.Error(
           trackId = track.id,
           message = io.localizedMessage ?: "Network error while fetching lyrics",
@@ -210,6 +228,9 @@ class LyricsRepository(
           queryArtist = queryArtist,
         )
       } catch (e: Exception) {
+        if (!isCustomQuery) {
+          loadLocalOrEmbeddedLyrics(track)?.let { return@withContext it }
+        }
         LyricsState.Error(
           trackId = track.id,
           message = e.localizedMessage ?: "Failed to load lyrics",
@@ -218,6 +239,37 @@ class LyricsRepository(
         )
       }
     }
+
+  private suspend fun loadLocalOrEmbeddedLyrics(track: TrackItem): LyricsState.Loaded? {
+    val sidecar = LrcParser.findSiblingLrcFile(track.uriString)
+    if (sidecar != null) {
+      val rawSidecar = runCatching { sidecar.readText() }.getOrNull().orEmpty()
+      if (rawSidecar.isNotBlank()) {
+        val imported =
+          importLocalLrcText(
+            track = track,
+            rawContent = rawSidecar,
+            sourceLabel = "Local .lrc",
+          )
+        if (imported is LyricsState.Loaded) return imported
+      }
+    }
+
+    val embedded = EmbeddedId3LyricsExtractor.extractFromUri(context, track.uriString) ?: return null
+    val entity =
+      LyricsCacheEntity(
+        trackId = track.id,
+        matchedTitle = track.title.ifBlank { track.id },
+        matchedArtist = track.artist.ifBlank { "Unknown Artist" },
+        syncedLyrics = embedded.syncedLrc?.takeIf { it.isNotBlank() },
+        plainLyrics = embedded.plainText?.takeIf { it.isNotBlank() },
+        isInstrumental = false,
+        sourceLabel = embedded.sourceLabel,
+        fetchedAt = System.currentTimeMillis(),
+      )
+    db.lyricsDao().upsertLyrics(entity)
+    return entity.toLoadedState(trackId = track.id, fromCache = false)
+  }
 
   suspend fun importLocalLrcText(
     track: TrackItem,
@@ -277,7 +329,7 @@ class LyricsRepository(
     val request =
       Request.Builder()
         .url(urlBuilder.build())
-        .header("User-Agent", "MacAmp/1.2.0 (Android Music Player)")
+        .header("User-Agent", "HeraMusicPlayer/1.2.0 (Android Music Player)")
         .build()
 
     httpClient.newCall(request).execute().use { response ->
@@ -308,7 +360,7 @@ class LyricsRepository(
     val request =
       Request.Builder()
         .url(urlBuilder.build())
-        .header("User-Agent", "MacAmp/1.2.0 (Android Music Player)")
+        .header("User-Agent", "HeraMusicPlayer/1.2.0 (Android Music Player)")
         .build()
 
     httpClient.newCall(request).execute().use { response ->

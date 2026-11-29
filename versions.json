@@ -14,7 +14,7 @@
   "1.0.0": {
     "minAppVersion": "1.0.0",
     "bundleVersion": "2026.10.0",
-    "releaseNotes": "MacAmp 최초 릴리스 (Rust 코어 엔진)",
+    "releaseNotes": "헤라 뮤직 플레이어 최초 릴리스 (Rust 코어 엔진)",
     "bundleTag": "v1.0.0"
   }
 }

@@ -73,4 +73,19 @@ class LyricsParserTest {
     assertEquals(9_500L, parsed[0].timestampMs)
     assertEquals("Synced line", parsed[0].text)
   }
+
+  @Test
+  fun lineProgressFraction_tracksProgressBetweenTimestamps() {
+    val lines =
+      LrcParser.parseLrc(
+        """
+        [00:10.00]Line A
+        [00:20.00]Line B
+        """.trimIndent(),
+      )
+    assertEquals(0f, LrcParser.lineProgressFraction(lines, 0, 10_000L), 0.001f)
+    assertEquals(0.5f, LrcParser.lineProgressFraction(lines, 0, 15_000L), 0.001f)
+    assertEquals(1f, LrcParser.lineProgressFraction(lines, 0, 20_000L), 0.001f)
+    assertEquals(0f, LrcParser.lineProgressFraction(lines, -1, 10_000L), 0.001f)
+  }
 }

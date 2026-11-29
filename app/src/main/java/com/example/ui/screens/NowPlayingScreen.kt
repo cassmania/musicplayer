@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,16 +59,21 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.LanguageMode
 import com.example.model.LyricsState
 import com.example.model.RepeatMode
+import com.example.model.VisualizerDisplayMode
 import com.example.playback.GainRampPhase
+import com.example.playback.VisualizerFrame
+import com.example.playback.VisualizerTelemetry
 import com.example.ui.components.AudioStatsHudPill
 import com.example.ui.components.AudioStatsOverlay
 import com.example.ui.components.BlurredArtworkBackdrop
 import com.example.ui.components.MacTrafficLights
 import com.example.ui.components.MiniSpectrumBars
 import com.example.ui.components.PlaybackProgressSlider
+import com.example.ui.components.RealtimeMedia3VisualizerPanel
 import com.example.ui.components.SquircleArtwork
 import com.example.ui.components.SquircleShapeLarge
 import com.example.ui.components.SyncedLyricsHeadlinePill
@@ -77,6 +83,7 @@ import com.example.ui.theme.LocalMacAmpSkin
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.MacAmpUiState
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun NowPlayingScreen(
@@ -98,6 +105,9 @@ fun NowPlayingScreen(
   onRefreshLyrics: (String?, String?) -> Unit = { _, _ -> },
   onLoadLrcFile: () -> Unit = {},
   onOpenAiCoverStudio: (String?) -> Unit = {},
+  visualizerFrameFlow: StateFlow<VisualizerFrame> = VisualizerTelemetry.frame,
+  visualizerMode: VisualizerDisplayMode = state.settings.visualizerMode,
+  onSelectVisualizerMode: (VisualizerDisplayMode) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalMacAmpSkin.current
@@ -192,10 +202,11 @@ fun NowPlayingScreen(
       }
 
       // Hero Stage: Artwork + Smooth Synced LRC Lyric Overlay
-      Box(
+      BoxWithConstraints(
         modifier = Modifier.fillMaxWidth().weight(1f),
         contentAlignment = Alignment.Center,
       ) {
+        val adaptiveArtworkSize = minOf(244.dp, (maxHeight - 12.dp).coerceAtLeast(136.dp))
         Box(contentAlignment = Alignment.BottomCenter) {
           Box(
             modifier =
@@ -204,7 +215,7 @@ fun NowPlayingScreen(
                 .clip(RoundedCornerShape(34.dp))
                 .clickable { showLyricsOverlay = true },
           ) {
-            SquircleArtwork(track = track, size = 276.dp, cornerRadius = 34.dp)
+            SquircleArtwork(track = track, size = adaptiveArtworkSize, cornerRadius = 34.dp)
           }
 
           if (!showLyricsOverlay && !showAudioStatsOverlay && track != null) {
@@ -291,7 +302,7 @@ fun NowPlayingScreen(
         )
       }
 
-      Spacer(Modifier.height(16.dp))
+      Spacer(Modifier.height(10.dp))
 
       // Track Title, Artist & Favorite
       Row(
@@ -310,7 +321,10 @@ fun NowPlayingScreen(
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (pb.isPlaying) MiniSpectrumBars(color = skin.accent)
             Text(
-              text = "${track?.artist ?: "MacAmp"} · ${track?.album ?: "macOS Studio"}",
+              text =
+                if (track != null) "${track.artist} · ${track.album}"
+                else if (isEn) "Hera Music Player · Studio"
+                else "헤라 뮤직 플레이어 · 스튜디오",
               style = MaterialTheme.typography.bodyLarge,
               color = TextSecondary,
               maxLines = 1,
@@ -332,7 +346,19 @@ fun NowPlayingScreen(
         }
       }
 
-      Spacer(Modifier.height(14.dp))
+      Spacer(Modifier.height(10.dp))
+
+      val visualizerFrame by visualizerFrameFlow.collectAsStateWithLifecycle()
+      RealtimeMedia3VisualizerPanel(
+        frame = visualizerFrame,
+        mode = visualizerMode,
+        isPlaying = pb.isPlaying,
+        isEn = isEn,
+        onSelectMode = onSelectVisualizerMode,
+        compact = false,
+      )
+
+      Spacer(Modifier.height(10.dp))
 
       // Scrubbable Seekbar with granular haptic markers
       val duration = pb.durationMs.coerceAtLeast(1L)

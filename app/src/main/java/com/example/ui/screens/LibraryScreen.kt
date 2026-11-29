@@ -41,16 +41,21 @@ import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Deselect
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tune
@@ -84,6 +89,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.MusicRepository
 import com.example.data.SmartPlaylistEngine
 import com.example.model.LanguageMode
 import com.example.model.LibrarySearchResults
@@ -117,12 +123,22 @@ fun LibraryScreen(
   onSortOrderChange: (SortOrder) -> Unit,
   onToggleSortDirection: () -> Unit,
   onPlayTracks: (List<TrackItem>, Int, Boolean) -> Unit,
+  onPlayPlaylistTracks: (Long, List<TrackItem>, Int, Boolean) -> Unit = { _, tracks, idx, shuffle ->
+    onPlayTracks(tracks, idx, shuffle)
+  },
   onToggleFavorite: (String) -> Unit,
-  onOpenCollection: (title: String, tracks: List<TrackItem>, showPlayCounts: Boolean) -> Unit,
+  onOpenCollection: (
+    title: String,
+    tracks: List<TrackItem>,
+    showPlayCounts: Boolean,
+    playlistId: Long,
+    filterKind: String,
+  ) -> Unit,
   onOpenRecap: () -> Unit,
   onOpenVideo: () -> Unit,
   onOpenSettings: () -> Unit,
   onPickAudioFiles: () -> Unit,
+  onPickAudioFilesForPlaylist: (Long) -> Unit = {},
   onPickVaultFolder: () -> Unit,
   onCreatePlaylist: (String, List<String>) -> Unit,
   onAddTrackToPlaylist: (Long, String) -> Unit,
@@ -134,7 +150,13 @@ fun LibraryScreen(
   onAddToQueue: (TrackItem) -> Unit,
   onShareTrack: (TrackItem) -> Unit,
   onToggleMultiSelect: () -> Unit,
+  onEnterMultiSelect: (String?) -> Unit = { _ -> onToggleMultiSelect() },
+  onExitMultiSelect: () -> Unit = onToggleMultiSelect,
   onToggleTrackSelect: (String) -> Unit,
+  onSelectAllTracks: (List<String>) -> Unit = {},
+  onClearTrackSelection: () -> Unit = {},
+  onDeleteSelectedTracks: () -> Unit = {},
+  onDeleteSingleTrack: (String) -> Unit = {},
   onOpenAiCoverStudio: (String?) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
@@ -165,6 +187,7 @@ fun LibraryScreen(
       },
       onVideoClick = onOpenVideo,
       onSettingsClick = onOpenSettings,
+      isEn = isEn,
     )
 
     // Persistent Top Library Search Bar
@@ -300,8 +323,16 @@ fun LibraryScreen(
           onToggleFavorite = onToggleFavorite,
           onMoreClick = { contextTrack = it },
           onToggleMultiSelect = onToggleMultiSelect,
+          onEnterMultiSelect = onEnterMultiSelect,
+          onExitMultiSelect = onExitMultiSelect,
           onToggleTrackSelect = onToggleTrackSelect,
+          onSelectAllTracks = onSelectAllTracks,
+          onClearTrackSelection = onClearTrackSelection,
+          onDeleteSelectedTracks = onDeleteSelectedTracks,
+          onDeleteSingleTrack = onDeleteSingleTrack,
           onSaveSelectedAsPlaylist = { showCreatePlaylistDialog = true },
+          onPickVaultFolder = onPickVaultFolder,
+          onPickAudioFiles = onPickAudioFiles,
         )
       LibraryTab.PLAYLISTS ->
         PlaylistsContent(
@@ -312,7 +343,7 @@ fun LibraryScreen(
           onAutoGenerateSmartPlaylists = onAutoGenerateSmartPlaylists,
           onOpenSmartPlaylist = { smart ->
             val title = if (isEn) smart.titleEn else smart.titleKo
-            onOpenCollection(title, smart.tracks, smart.ruleType != SmartPlaylistRuleType.GENRE)
+            onOpenCollection(title, smart.tracks, smart.ruleType != SmartPlaylistRuleType.GENRE, -1L, "custom")
           },
           onPlaySmartPlaylist = { smart ->
             if (smart.tracks.isNotEmpty()) {
@@ -321,8 +352,9 @@ fun LibraryScreen(
           },
           onDeleteSmartPlaylist = onDeleteSmartPlaylist,
           onOpenPlaylist = { pl ->
-            val plTracks = pl.trackIds.mapNotNull { id -> state.tracks.firstOrNull { it.id == id } }
-            onOpenCollection(pl.name, plTracks, false)
+            val trackMap = state.tracks.associateBy { it.id }
+            val plTracks = pl.trackIds.mapNotNull { id -> trackMap[id] }
+            onOpenCollection(pl.name, plTracks, false, pl.id, "playlist")
           },
           onDeletePlaylist = onDeletePlaylist,
         )
@@ -332,8 +364,13 @@ fun LibraryScreen(
           isEn = isEn,
           onPickVaultFolder = onPickVaultFolder,
           onPickAudioFiles = onPickAudioFiles,
+          onPickAudioFilesForPlaylist = onPickAudioFilesForPlaylist,
+          onPlayPlaylistTracks = onPlayPlaylistTracks,
+          onOpenSystemFolder = { pl, plTracks ->
+            onOpenCollection(pl.name, plTracks, false, pl.id, "playlist")
+          },
           onOpenFolder = { folderName, tracks ->
-            onOpenCollection(folderName, tracks, false)
+            onOpenCollection(folderName, tracks, false, -1L, "folder")
           },
         )
       LibraryTab.ALBUMS -> {
@@ -347,7 +384,7 @@ fun LibraryScreen(
           isEn = isEn,
           searchQuery = state.searchQuery,
           onOpenGroup = { title, list ->
-            onOpenCollection(title, list.sortedBy { it.title.lowercase() }, false)
+            onOpenCollection(title, list.sortedBy { it.title.lowercase() }, false, -1L, "album")
           },
         )
       }
@@ -366,6 +403,8 @@ fun LibraryScreen(
               title,
               list.sortedWith(compareBy<TrackItem> { it.album.lowercase() }.thenBy { it.title.lowercase() }),
               false,
+              -1L,
+              "artist",
             )
           },
         )
@@ -435,7 +474,7 @@ private fun ForYouContent(
   state: MacAmpUiState,
   isEn: Boolean,
   onPlayTracks: (List<TrackItem>, Int, Boolean) -> Unit,
-  onOpenCollection: (String, List<TrackItem>, Boolean) -> Unit,
+  onOpenCollection: (String, List<TrackItem>, Boolean, Long, String) -> Unit,
   onOpenRecap: () -> Unit,
   onPickAudioFiles: () -> Unit,
   onPickVaultFolder: () -> Unit,
@@ -452,6 +491,19 @@ private fun ForYouContent(
     contentPadding = PaddingValues(bottom = 20.dp),
     verticalArrangement = Arrangement.spacedBy(20.dp),
   ) {
+    if (state.tracks.isEmpty()) {
+      item {
+        EmptyLibraryOnboardingCard(
+          isEn = isEn,
+          accentColor = skin.accent,
+          onPickVaultFolder = onPickVaultFolder,
+          onPickAudioFiles = onPickAudioFiles,
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+      }
+      return@LazyColumn
+    }
+
     // Top Featured Carousel
     item {
       LazyRow(
@@ -623,7 +675,7 @@ private fun ForYouContent(
         SectionHeaderRow(
           title = if (isEn) "My Favorites" else "내 즐겨 찾기",
           onHeaderClick = {
-            onOpenCollection(if (isEn) "My Favorites" else "내 즐겨 찾기", favorites, false)
+            onOpenCollection(if (isEn) "My Favorites" else "내 즐겨 찾기", favorites, false, -1L, "favorites")
           },
         )
         val pairs = favorites.chunked(2)
@@ -701,7 +753,7 @@ private fun ForYouContent(
               Modifier
                 .weight(1f)
                 .clickable {
-                  onOpenCollection(if (isEn) "Recently Played" else "최근 재생", recent, false)
+                  onOpenCollection(if (isEn) "Recently Played" else "최근 재생", recent, false, -1L, "recent")
                 },
             verticalAlignment = Alignment.CenterVertically,
           ) {
@@ -770,7 +822,7 @@ private fun ForYouContent(
         SectionHeaderRow(
           title = if (isEn) "Most Played" else "최다 재생",
           onHeaderClick = {
-            onOpenCollection(if (isEn) "Most Played" else "최다 재생", mostPlayed, true)
+            onOpenCollection(if (isEn) "Most Played" else "최다 재생", mostPlayed, true, -1L, "most_played")
           },
         )
         mostPlayed.take(4).forEachIndexed { idx, track ->
@@ -781,7 +833,7 @@ private fun ForYouContent(
             onClick = { onPlayTracks(mostPlayed, idx, false) },
             onFavoriteClick = {},
             onMoreClick = {
-              onOpenCollection(if (isEn) "Most Played" else "최다 재생", mostPlayed, true)
+              onOpenCollection(if (isEn) "Most Played" else "최다 재생", mostPlayed, true, -1L, "most_played")
             },
             modifier = Modifier.padding(horizontal = 8.dp),
           )
@@ -801,8 +853,16 @@ private fun SongsContent(
   onToggleFavorite: (String) -> Unit,
   onMoreClick: (TrackItem) -> Unit,
   onToggleMultiSelect: () -> Unit,
+  onEnterMultiSelect: (String?) -> Unit,
+  onExitMultiSelect: () -> Unit,
   onToggleTrackSelect: (String) -> Unit,
+  onSelectAllTracks: (List<String>) -> Unit,
+  onClearTrackSelection: () -> Unit,
+  onDeleteSelectedTracks: () -> Unit,
+  onDeleteSingleTrack: (String) -> Unit,
   onSaveSelectedAsPlaylist: () -> Unit,
+  onPickVaultFolder: () -> Unit,
+  onPickAudioFiles: () -> Unit,
 ) {
   val skin = LocalMacAmpSkin.current
   val list = state.sortedFilteredTracks
@@ -823,11 +883,6 @@ private fun SongsContent(
           color = TextSecondary,
           modifier = Modifier.weight(1f),
         )
-        if (state.isMultiSelectMode && state.selectedTrackIds.isNotEmpty()) {
-          TextButton(onClick = onSaveSelectedAsPlaylist) {
-            Text(if (isEn) "Save (${state.selectedTrackIds.size})" else "재생목록 저장 (${state.selectedTrackIds.size})")
-          }
-        }
         Box {
           Row(
             modifier =
@@ -914,10 +969,90 @@ private fun SongsContent(
           modifier = Modifier.minimumInteractiveComponentSize().testTag("library_multiselect_button"),
         ) {
           Icon(
-            Icons.AutoMirrored.Rounded.QueueMusic,
-            contentDescription = if (isEn) "Multi-select" else "다중 선택",
-            tint = TextPrimary,
+            imageVector = if (state.isMultiSelectMode) Icons.Rounded.Close else Icons.Rounded.Checklist,
+            contentDescription = if (isEn) "Multi-select" else "선택 · 삭제",
+            tint = if (state.isMultiSelectMode) skin.accent else TextPrimary,
           )
+        }
+      }
+    }
+
+    if (state.isMultiSelectMode && list.isNotEmpty()) {
+      item {
+        val selectedCount = state.selectedTrackIds.size
+        val hasSelected = selectedCount > 0
+        Column(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 16.dp, vertical = 6.dp)
+              .clip(SquircleShapeLarge)
+              .background(Color.White.copy(alpha = 0.08f))
+              .border(0.9.dp, skin.accent.copy(alpha = 0.42f), SquircleShapeLarge)
+              .padding(12.dp)
+              .testTag("songs_selection_bar"),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text =
+              if (isEn) "Tap tracks to select or deselect ($selectedCount/${list.size})"
+              else "파일을 눌러 선택하거나 선택 해제하세요 ($selectedCount/${list.size}곡 선택됨)",
+            style = MaterialTheme.typography.labelMedium,
+            color = TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            SongsActionChip(
+              icon = Icons.Rounded.DeleteOutline,
+              label = if (isEn) "Delete ($selectedCount)" else "삭제 ($selectedCount)",
+              enabled = hasSelected,
+              containerColor = if (hasSelected) Color(0xFFD9383A) else Color.White.copy(alpha = 0.06f),
+              contentColor = if (hasSelected) Color.White else TextSecondary,
+              onClick = onDeleteSelectedTracks,
+              modifier = Modifier.testTag("songs_delete_selected_button"),
+            )
+            SongsActionChip(
+              icon = Icons.Rounded.SelectAll,
+              label = if (isEn) "Select All" else "전체 선택",
+              enabled = selectedCount < list.size,
+              containerColor = Color.White.copy(alpha = 0.1f),
+              contentColor = TextPrimary,
+              onClick = { onSelectAllTracks(list.map { it.id }) },
+              modifier = Modifier.testTag("songs_select_all_button"),
+            )
+            SongsActionChip(
+              icon = Icons.Rounded.Deselect,
+              label = if (isEn) "Deselect All" else "전체 선택 해제",
+              enabled = hasSelected,
+              containerColor = Color.White.copy(alpha = 0.1f),
+              contentColor = if (hasSelected) TextPrimary else TextSecondary,
+              onClick = onClearTrackSelection,
+              modifier = Modifier.testTag("songs_deselect_all_button"),
+            )
+            SongsActionChip(
+              icon = Icons.Rounded.Close,
+              label = if (isEn) "Cancel Select" else "선택 해제",
+              enabled = true,
+              containerColor = skin.accent.copy(alpha = 0.22f),
+              contentColor = Color.White,
+              onClick = onExitMultiSelect,
+              modifier = Modifier.testTag("songs_exit_select_button"),
+            )
+            if (hasSelected) {
+              SongsActionChip(
+                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                label = if (isEn) "Playlist ($selectedCount)" else "목록 저장 ($selectedCount)",
+                enabled = true,
+                containerColor = Color.White.copy(alpha = 0.1f),
+                contentColor = TextPrimary,
+                onClick = onSaveSelectedAsPlaylist,
+                modifier = Modifier.testTag("songs_save_playlist_button"),
+              )
+            }
+          }
         }
       }
     }
@@ -973,26 +1108,34 @@ private fun SongsContent(
       }
     }
 
-    item {
-      ShuffleAndPlayButtons(
-        isEn = isEn,
-        onShuffle = { onPlayTracks(list, 0, true) },
-        onPlay = { onPlayTracks(list, 0, false) },
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-      )
+    if (list.isNotEmpty()) {
+      item {
+        ShuffleAndPlayButtons(
+          isEn = isEn,
+          onShuffle = { onPlayTracks(list, 0, true) },
+          onPlay = { onPlayTracks(list, 0, false) },
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+      }
     }
 
     if (list.isEmpty()) {
       item {
-        SearchEmptyStateCard(
-          message =
-            if (state.searchQuery.isNotBlank()) {
+        if (state.searchQuery.isBlank()) {
+          EmptyLibraryOnboardingCard(
+            isEn = isEn,
+            accentColor = skin.accent,
+            onPickVaultFolder = onPickVaultFolder,
+            onPickAudioFiles = onPickAudioFiles,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+          )
+        } else {
+          SearchEmptyStateCard(
+            message =
               if (isEn) "No matching songs found for \"${state.searchQuery.trim()}\""
-              else "\"${state.searchQuery.trim()}\"에 일치하는 곡이 없습니다"
-            } else {
-              if (isEn) "No songs in library yet" else "라이브러리에 곡이 없습니다"
-            },
-        )
+              else "\"${state.searchQuery.trim()}\"에 일치하는 곡이 없습니다",
+          )
+        }
       }
     } else {
       itemsIndexed(list, key = { _, t -> t.id }) { idx, track ->
@@ -1009,25 +1152,67 @@ private fun SongsContent(
             modifier =
               Modifier
                 .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .clip(SquircleShapeMedium)
+                .background(
+                  if (checked) skin.accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.05f),
+                )
+                .border(
+                  width = 0.8.dp,
+                  color = if (checked) skin.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.1f),
+                  shape = SquircleShapeMedium,
+                )
                 .clickable { onToggleTrackSelect(track.id) }
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("songs_select_row_$idx"),
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Icon(
               imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-              contentDescription = null,
+              contentDescription =
+                if (checked) {
+                  if (isEn) "Selected, tap to deselect" else "선택됨, 누르면 선택 해제"
+                } else {
+                  if (isEn) "Not selected, tap to select" else "선택 안 됨, 누르면 선택"
+                },
               tint = if (checked) skin.accent else TextSecondary,
             )
             Spacer(Modifier.width(12.dp))
             SquircleArtwork(track = track, size = 46.dp, cornerRadius = 11.dp)
             Spacer(Modifier.width(12.dp))
-            Column {
-              Text(track.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = subtitleOverride ?: track.artist,
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
+              Text(
+                text =
+                  if (checked) {
+                    val base = subtitleOverride ?: track.artist
+                    if (isEn) "$base · Tap to deselect" else "$base · 탭하면 선택 해제"
+                  } else {
+                    subtitleOverride ?: track.artist
+                  },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (checked) skin.accent else TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            if (checked) {
+              IconButton(
+                onClick = { onDeleteSingleTrack(track.id) },
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("songs_row_delete_$idx"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.DeleteOutline,
+                  contentDescription = if (isEn) "Delete ${track.title}" else "${track.title} 삭제",
+                  tint = Color(0xFFFF6B6B),
+                )
+              }
             }
           }
         } else {
@@ -1039,6 +1224,7 @@ private fun SongsContent(
             onClick = { onPlayTracks(list, idx, false) },
             onFavoriteClick = { onToggleFavorite(track.id) },
             onMoreClick = { onMoreClick(track) },
+            onLongClick = { onEnterMultiSelect(track.id) },
             modifier = Modifier.padding(horizontal = 8.dp),
           )
         }
@@ -1047,10 +1233,165 @@ private fun SongsContent(
   }
 }
 
+@Composable
+private fun SongsActionChip(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  label: String,
+  enabled: Boolean,
+  containerColor: Color,
+  contentColor: Color,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Row(
+    modifier =
+      modifier
+        .heightIn(min = 48.dp)
+        .clip(CircleShape)
+        .background(containerColor)
+        .border(0.8.dp, Color.White.copy(alpha = if (enabled) 0.18f else 0.08f), CircleShape)
+        .clickable(enabled = enabled, onClick = onClick)
+        .padding(horizontal = 12.dp, vertical = 10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(5.dp),
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      tint = contentColor,
+      modifier = Modifier.size(16.dp),
+    )
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelLarge,
+      fontWeight = FontWeight.SemiBold,
+      color = contentColor,
+      maxLines = 1,
+    )
+  }
+}
+
 private fun formatTrackDateAdded(timestampMs: Long, isEn: Boolean): String {
   if (timestampMs <= 0L) return if (isEn) "Unknown date" else "날짜 없음"
   val pattern = if (isEn) "MMM d, yyyy" else "yyyy.MM.dd"
   return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestampMs))
+}
+
+@Composable
+private fun EmptyLibraryOnboardingCard(
+  isEn: Boolean,
+  accentColor: Color,
+  onPickVaultFolder: () -> Unit,
+  onPickAudioFiles: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Column(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .clip(SquircleShapeLarge)
+        .background(Color.White.copy(alpha = 0.06f))
+        .border(0.9.dp, accentColor.copy(alpha = 0.36f), SquircleShapeLarge)
+        .padding(horizontal = 20.dp, vertical = 26.dp)
+        .testTag("empty_library_onboarding_card"),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Box(
+      modifier =
+        Modifier
+          .size(60.dp)
+          .clip(SquircleShapeMedium)
+          .background(accentColor.copy(alpha = 0.18f))
+          .border(1.dp, accentColor.copy(alpha = 0.45f), SquircleShapeMedium),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.MusicNote,
+        contentDescription = null,
+        tint = accentColor,
+        modifier = Modifier.size(30.dp),
+      )
+    }
+    Text(
+      text = if (isEn) "Your Music Library Is Empty" else "음악 라이브러리가 비어 있습니다",
+      style = MaterialTheme.typography.titleLarge,
+      fontWeight = FontWeight.Bold,
+      color = TextPrimary,
+    )
+    Text(
+      text =
+        if (isEn) "Scan a music folder or import local audio files (MP3, FLAC, WAV, AAC) to start listening."
+        else "음악 폴더를 스캔하거나 기기의 오디오 파일(MP3, FLAC, WAV, AAC)을 가져와 재생을 시작하세요.",
+      style = MaterialTheme.typography.bodyMedium,
+      color = TextSecondary,
+    )
+    Spacer(Modifier.height(4.dp))
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier =
+          Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .clip(SquircleShapeMedium)
+            .background(accentColor)
+            .clickable(onClick = onPickVaultFolder)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .testTag("empty_library_scan_folder_button"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.CreateNewFolder,
+          contentDescription = null,
+          tint = Color.White,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+          text = if (isEn) "Scan Folder" else "폴더 스캔",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Bold,
+          color = Color.White,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Row(
+        modifier =
+          Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .clip(SquircleShapeMedium)
+            .background(Color.White.copy(alpha = 0.09f))
+            .border(0.9.dp, Color.White.copy(alpha = 0.18f), SquircleShapeMedium)
+            .clickable(onClick = onPickAudioFiles)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .testTag("empty_library_pick_files_button"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.AudioFile,
+          contentDescription = null,
+          tint = accentColor,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+          text = if (isEn) "Pick Files" else "파일 가져오기",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = TextPrimary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  }
 }
 
 @Composable
@@ -1322,29 +1663,71 @@ private fun PlaylistsContent(
     }
     items(visiblePlaylists, key = { it.id }) { pl ->
       val firstTrack = pl.trackIds.firstOrNull()?.let { id -> state.tracks.firstOrNull { it.id == id } }
+      val isSystemFolder = MusicRepository.isSystemFolderName(pl.name)
       Row(
         modifier =
           Modifier
             .fillMaxWidth()
             .clip(SquircleShapeLarge)
-            .background(Color.White.copy(alpha = 0.06f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.1f), SquircleShapeLarge)
+            .background(
+              if (isSystemFolder) skin.accent.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.06f),
+            )
+            .border(
+              width = 0.8.dp,
+              color = if (isSystemFolder) skin.accent.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.1f),
+              shape = SquircleShapeLarge,
+            )
             .clickable { onOpenPlaylist(pl) }
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         SquircleArtwork(track = firstTrack, size = 54.dp, cornerRadius = 14.dp)
         Spacer(Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-          Text(pl.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(pl.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            if (isSystemFolder) {
+              Box(
+                modifier =
+                  Modifier
+                    .clip(CircleShape)
+                    .background(skin.accent.copy(alpha = 0.24f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+              ) {
+                Text(
+                  text = if (isEn) "Pinned" else "고정 폴더",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = Color.White,
+                )
+              }
+            }
+          }
           Text(
             text = if (isEn) "${pl.trackIds.size} songs" else "${pl.trackIds.size}곡",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
           )
         }
-        IconButton(onClick = { onDeletePlaylist(pl.id) }) {
-          Icon(Icons.Rounded.DeleteOutline, contentDescription = "삭제", tint = TextSecondary)
+        if (isSystemFolder) {
+          Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = TextSecondary,
+          )
+        } else {
+          IconButton(
+            onClick = { onDeletePlaylist(pl.id) },
+            modifier = Modifier.minimumInteractiveComponentSize(),
+          ) {
+            Icon(
+              Icons.Rounded.DeleteOutline,
+              contentDescription = if (isEn) "Delete playlist" else "재생목록 삭제",
+              tint = TextSecondary,
+            )
+          }
         }
       }
     }
@@ -1357,9 +1740,31 @@ private fun FoldersVaultContent(
   isEn: Boolean,
   onPickVaultFolder: () -> Unit,
   onPickAudioFiles: () -> Unit,
+  onPickAudioFilesForPlaylist: (Long) -> Unit,
+  onPlayPlaylistTracks: (Long, List<TrackItem>, Int, Boolean) -> Unit,
+  onOpenSystemFolder: (PlaylistItem, List<TrackItem>) -> Unit,
   onOpenFolder: (String, List<TrackItem>) -> Unit,
 ) {
+  val skin = LocalMacAmpSkin.current
   val q = state.searchQuery.trim().lowercase()
+  val tracksById = remember(state.tracks) { state.tracks.associateBy { it.id } }
+
+  val systemFolders =
+    remember(state.playlists, tracksById, q) {
+      state.playlists
+        .filter { MusicRepository.isSystemFolderName(it.name) }
+        .map { pl -> pl to pl.trackIds.mapNotNull { id -> tracksById[id] } }
+        .filter { (pl, list) ->
+          q.isEmpty() ||
+            pl.name.lowercase().contains(q) ||
+            list.any {
+              it.title.lowercase().contains(q) ||
+                it.artist.lowercase().contains(q) ||
+                it.album.lowercase().contains(q)
+            }
+        }
+    }
+
   val grouped =
     remember(state.tracks, q) {
       state.tracks
@@ -1376,24 +1781,121 @@ private fun FoldersVaultContent(
         }
         .sortedBy { it.key.lowercase() }
     }
+
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
+    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    if (systemFolders.isNotEmpty()) {
+      item {
+        Text(
+          text = if (isEn) "Pinned Music Folders" else "내 폴더 · 즐겨찾기 / 애청곡",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.Bold,
+          color = TextPrimary,
+          modifier = Modifier.padding(top = 2.dp),
+        )
+      }
+
+      items(systemFolders, key = { (pl, _) -> "sys_folder_${pl.id}" }) { (pl, list) ->
+        val isFavoritesFolder = pl.name == MusicRepository.SYSTEM_FOLDER_FAVORITES
+        val folderIcon = if (isFavoritesFolder) Icons.Rounded.Favorite else Icons.Rounded.FolderSpecial
+        val badgeColor = if (isFavoritesFolder) Color(0xFFFF4D6D) else skin.accent
+
+        Row(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .clip(SquircleShapeLarge)
+              .background(badgeColor.copy(alpha = 0.13f))
+              .border(0.9.dp, badgeColor.copy(alpha = 0.42f), SquircleShapeLarge)
+              .clickable { onOpenSystemFolder(pl, list) }
+              .padding(horizontal = 14.dp, vertical = 12.dp)
+              .testTag("system_folder_card_${pl.name}"),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier =
+              Modifier
+                .size(50.dp)
+                .clip(SquircleShapeMedium)
+                .background(badgeColor.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = folderIcon,
+              contentDescription = pl.name,
+              tint = badgeColor,
+              modifier = Modifier.size(26.dp),
+            )
+          }
+          Spacer(Modifier.width(12.dp))
+          Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+              text = pl.name,
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = TextPrimary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text =
+                if (list.isEmpty()) {
+                  if (isEn) "0 songs · Tap + to add music files"
+                  else "0곡 · +를 눌러 음악 파일 추가"
+                } else {
+                  if (isEn) "${list.size} songs · Tap to play, reorder, or delete"
+                  else "${list.size}곡 · 재생 · 순서 변경 · 삭제 가능"
+                },
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          if (list.isNotEmpty()) {
+            IconButton(
+              onClick = { onPlayPlaylistTracks(pl.id, list, 0, false) },
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("system_folder_play_${pl.name}"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = if (isEn) "Play ${pl.name}" else "${pl.name} 재생",
+                tint = badgeColor,
+              )
+            }
+          }
+          IconButton(
+            onClick = { onPickAudioFilesForPlaylist(pl.id) },
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("system_folder_add_${pl.name}"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Add,
+              contentDescription = if (isEn) "Add files to ${pl.name}" else "${pl.name}에 음악 추가",
+              tint = Color.White,
+            )
+          }
+        }
+      }
+    }
+
     item {
       Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(
           modifier =
             Modifier
               .weight(1f)
+              .heightIn(min = 48.dp)
               .clip(SquircleShapeLarge)
               .background(Color.White.copy(alpha = 0.1f))
               .clickable(onClick = onPickVaultFolder)
               .padding(14.dp),
+          contentAlignment = Alignment.CenterStart,
         ) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = LocalMacAmpSkin.current.accent)
+            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = skin.accent)
             Text(if (isEn) "Mount Vault" else "Vault 폴더 추가", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
           }
         }
@@ -1401,16 +1903,30 @@ private fun FoldersVaultContent(
           modifier =
             Modifier
               .weight(1f)
+              .heightIn(min = 48.dp)
               .clip(SquircleShapeLarge)
               .background(Color.White.copy(alpha = 0.1f))
               .clickable(onClick = onPickAudioFiles)
               .padding(14.dp),
+          contentAlignment = Alignment.CenterStart,
         ) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = LocalMacAmpSkin.current.accent)
+            Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = skin.accent)
             Text(if (isEn) "Pick MP3" else "MP3 선택", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
           }
         }
+      }
+    }
+
+    if (grouped.isNotEmpty()) {
+      item {
+        Text(
+          text = if (isEn) "Device Folders" else "기기 음악 폴더",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = TextSecondary,
+          modifier = Modifier.padding(top = 4.dp),
+        )
       }
     }
 
@@ -1431,10 +1947,10 @@ private fun FoldersVaultContent(
             Modifier
               .size(48.dp)
               .clip(SquircleShapeMedium)
-              .background(LocalMacAmpSkin.current.accent.copy(alpha = 0.22f)),
+              .background(skin.accent.copy(alpha = 0.22f)),
           contentAlignment = Alignment.Center,
         ) {
-          Icon(Icons.Rounded.Folder, contentDescription = null, tint = LocalMacAmpSkin.current.accent)
+          Icon(Icons.Rounded.Folder, contentDescription = null, tint = skin.accent)
         }
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -1599,7 +2115,7 @@ private fun LibrarySearchResultsContent(
   onPlayTracks: (List<TrackItem>, Int, Boolean) -> Unit,
   onToggleFavorite: (String) -> Unit,
   onMoreClick: (TrackItem) -> Unit,
-  onOpenCollection: (title: String, tracks: List<TrackItem>, showPlayCounts: Boolean) -> Unit,
+  onOpenCollection: (title: String, tracks: List<TrackItem>, showPlayCounts: Boolean, playlistId: Long, filterKind: String) -> Unit,
   onClearSearch: () -> Unit,
 ) {
   val skin = LocalMacAmpSkin.current
@@ -1672,6 +2188,8 @@ private fun LibrarySearchResultsContent(
                       artistName,
                       artistTracks.sortedWith(compareBy<TrackItem> { it.album.lowercase() }.thenBy { it.title.lowercase() }),
                       false,
+                      -1L,
+                      "artist",
                     )
                   }
                   .padding(10.dp)
@@ -1726,7 +2244,7 @@ private fun LibrarySearchResultsContent(
                   .background(Color.White.copy(alpha = 0.06f))
                   .border(0.8.dp, Color.White.copy(alpha = 0.12f), SquircleShapeMedium)
                   .clickable {
-                    onOpenCollection(albumName, albumTracks.sortedBy { it.title.lowercase() }, false)
+                    onOpenCollection(albumName, albumTracks.sortedBy { it.title.lowercase() }, false, -1L, "album")
                   }
                   .padding(8.dp)
                   .testTag("search_album_result_$albumName"),

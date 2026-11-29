@@ -6,10 +6,12 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.TrackItem
@@ -262,84 +265,100 @@ fun MacOsTopBar(
   onSearchClick: () -> Unit,
   onVideoClick: () -> Unit,
   onSettingsClick: () -> Unit,
+  isEn: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
-  Row(
-    modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
+  val primaryBrandTitle = if (isEn) "Hera Music Player" else "헤라 뮤직 플레이어"
+  val secondaryBrandSubtitle =
+    if (isEn) "헤라 뮤직 플레이어 · RUST AUDIO" else "HERA MUSIC PLAYER · RUST AUDIO"
+
+  BoxWithConstraints(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+    val showExpandedUtilityIcons = maxWidth >= 520.dp
     Row(
+      modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-      modifier =
-        Modifier
-          .weight(1f)
-          .clip(SquircleShapeSmall)
-          .clickable(onClick = onHomeClick)
-          .padding(vertical = 2.dp)
-          .testTag("top_brand_home_button"),
     ) {
-      Image(
-        painter = painterResource(R.drawable.ic_macamp_logo),
-        contentDescription = "MacAmp 홈으로 이동",
-        contentScale = ContentScale.Crop,
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier =
           Modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
-      )
-      Column {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          Text(
-            text = "MacAmp",
-            style = MaterialTheme.typography.titleLarge,
-            color = TextPrimary,
-          )
-          MacTrafficLights()
-        }
-        Text(
-          text = "RUST AUDIO · MACOS STYLE",
-          style = MaterialTheme.typography.labelSmall,
-          color = TextSecondary,
-          letterSpacing = 0.8.sp,
-        )
-      }
-    }
-
-    IconButton(
-      onClick = onHomeClick,
-      modifier = Modifier.minimumInteractiveComponentSize().testTag("top_home_button"),
-    ) {
-      Icon(Icons.Rounded.Home, contentDescription = "홈", tint = TextPrimary)
-    }
-    IconButton(
-      onClick = onSearchClick,
-      modifier = Modifier.minimumInteractiveComponentSize().testTag("top_search_button"),
-    ) {
-      Icon(Icons.Rounded.Search, contentDescription = "검색", tint = TextPrimary)
-    }
-    IconButton(
-      onClick = onVideoClick,
-      modifier = Modifier.minimumInteractiveComponentSize().testTag("top_video_button"),
-    ) {
-      Icon(Icons.Rounded.SmartDisplay, contentDescription = "비디오", tint = TextPrimary)
-    }
-    IconButton(
-      onClick = onSettingsClick,
-      modifier = Modifier.minimumInteractiveComponentSize().testTag("top_settings_button"),
-    ) {
-      BadgedBox(
-        badge = {
-          if (hasOtaUpdate) {
-            Badge(containerColor = Color(0xFFE52521), contentColor = Color.White) { Text("1") }
-          }
-        },
+            .weight(1f)
+            .clip(SquircleShapeSmall)
+            .clickable(onClick = onHomeClick)
+            .padding(vertical = 2.dp)
+            .testTag("top_brand_home_button"),
       ) {
-        Icon(Icons.Rounded.Settings, contentDescription = "설정", tint = TextPrimary)
+        Image(
+          painter = painterResource(R.drawable.ic_macamp_logo),
+          contentDescription = if (isEn) "Hera Music Player home" else "헤라 뮤직 플레이어 홈으로 이동",
+          contentScale = ContentScale.Crop,
+          modifier =
+            Modifier
+              .size(34.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(
+              text = primaryBrandTitle,
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = TextPrimary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false),
+            )
+            MacTrafficLights()
+          }
+          Text(
+            text = secondaryBrandSubtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            letterSpacing = 0.6.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+
+      if (showExpandedUtilityIcons) {
+        IconButton(
+          onClick = onHomeClick,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("top_home_button"),
+        ) {
+          Icon(Icons.Rounded.Home, contentDescription = if (isEn) "Home" else "홈", tint = TextPrimary)
+        }
+        IconButton(
+          onClick = onSearchClick,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("top_search_button"),
+        ) {
+          Icon(Icons.Rounded.Search, contentDescription = if (isEn) "Search" else "검색", tint = TextPrimary)
+        }
+      }
+      IconButton(
+        onClick = onVideoClick,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("top_video_button"),
+      ) {
+        Icon(Icons.Rounded.SmartDisplay, contentDescription = if (isEn) "Video" else "비디오", tint = TextPrimary)
+      }
+      IconButton(
+        onClick = onSettingsClick,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("top_settings_button"),
+      ) {
+        BadgedBox(
+          badge = {
+            if (hasOtaUpdate) {
+              Badge(containerColor = Color(0xFFE52521), contentColor = Color.White) { Text("1") }
+            }
+          },
+        ) {
+          Icon(Icons.Rounded.Settings, contentDescription = if (isEn) "Settings" else "설정", tint = TextPrimary)
+        }
       }
     }
   }
@@ -429,6 +448,9 @@ fun PersistentPlayerBottomSheetContent(
   onShareTrack: () -> Unit,
   onLoadLrcFile: () -> Unit = {},
   onOpenFullPlayer: () -> Unit = {},
+  visualizerFrameFlow: kotlinx.coroutines.flow.StateFlow<com.example.playback.VisualizerFrame> = com.example.playback.VisualizerTelemetry.frame,
+  visualizerMode: com.example.model.VisualizerDisplayMode = com.example.model.VisualizerDisplayMode.SPECTRUM,
+  onSelectVisualizerMode: (com.example.model.VisualizerDisplayMode) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalMacAmpSkin.current
@@ -587,7 +609,7 @@ fun PersistentPlayerBottomSheetContent(
                   modifier = Modifier.fillMaxWidth().weight(1f),
                   contentAlignment = Alignment.Center,
                 ) {
-                  val artworkSize = minOf(232.dp, (maxHeight - 16.dp).coerceAtLeast(132.dp))
+                  val artworkSize = minOf(196.dp, (maxHeight - 12.dp).coerceAtLeast(108.dp))
                   Box(contentAlignment = Alignment.BottomCenter) {
                     Box(
                       modifier =
@@ -648,7 +670,10 @@ fun PersistentPlayerBottomSheetContent(
                     ) {
                       if (playback.isPlaying) MiniSpectrumBars(color = skin.accent)
                       Text(
-                        text = "${track?.artist ?: "MacAmp"} · ${track?.album ?: "macOS Studio"}",
+                        text =
+                          if (track != null) "${track.artist} · ${track.album}"
+                          else if (isEn) "Hera Music Player · Studio"
+                          else "헤라 뮤직 플레이어 · 스튜디오",
                         style = MaterialTheme.typography.bodyLarge,
                         color = TextSecondary,
                         maxLines = 1,
@@ -669,6 +694,18 @@ fun PersistentPlayerBottomSheetContent(
                     }
                   }
                 }
+
+                Spacer(Modifier.height(6.dp))
+
+                val sheetVisualizerFrame by visualizerFrameFlow.collectAsStateWithLifecycle()
+                RealtimeMedia3VisualizerPanel(
+                  frame = sheetVisualizerFrame,
+                  mode = visualizerMode,
+                  isPlaying = playback.isPlaying,
+                  isEn = isEn,
+                  onSelectMode = onSelectVisualizerMode,
+                  compact = true,
+                )
               }
             } else {
               ExpandedLyricsPage(
@@ -963,7 +1000,7 @@ private fun ExpandedLyricsPage(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           Text(
-            text = track?.artist ?: "MacAmp",
+            text = track?.artist ?: if (isEn) "Hera Music Player" else "헤라 뮤직 플레이어",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
             maxLines = 1,
@@ -974,6 +1011,8 @@ private fun ExpandedLyricsPage(
             val badgeLabel =
               when {
                 lyricsState.isInstrumental -> if (isEn) "INSTRUMENTAL" else "연주곡"
+                lyricsState.sourceLabel.contains("ID3", ignoreCase = true) ->
+                  if (lyricsState.isSynced) "ID3 SYNCED" else "ID3 TAG"
                 lyricsState.isSynced -> if (isEn) "SYNCED" else "싱크 가사"
                 else -> if (isEn) "PLAIN" else "일반 가사"
               }
@@ -1050,7 +1089,9 @@ private fun ExpandedLyricsPage(
               modifier = Modifier.size(34.dp),
             )
             Text(
-              text = if (isEn) "Fetching lyrics from LRCLIB..." else "LRCLIB에서 가사를 찾는 중...",
+              text =
+                if (isEn) "Reading embedded ID3 tags & synced lyrics..."
+                else "내장 ID3 태그 및 가사를 불러오는 중...",
               style = MaterialTheme.typography.bodyMedium,
               color = TextSecondary,
               textAlign = TextAlign.Center,
@@ -1093,16 +1134,17 @@ private fun ExpandedLyricsPage(
               }
             }
           } else {
-            SyncedLyricsList(
+            SyncedLyricsViewport(
               lines = lyricsState.lines,
               isSynced = lyricsState.isSynced,
               sourceLabel = "${lyricsState.matchedTitle} · ${lyricsState.matchedArtist} (${lyricsState.sourceLabel})",
               trackId = lyricsState.trackId,
               positionMs = positionMs,
               accentColor = accentColor,
-              isPageVisible = isPageVisible,
+              isVisible = isPageVisible,
               isEn = isEn,
               onSeek = onSeek,
+              listTestTag = "lyrics_lazy_column",
             )
           }
         }
@@ -1193,105 +1235,6 @@ private fun ExpandedLyricsPage(
           }
         }
       }
-    }
-  }
-}
-
-@Composable
-private fun SyncedLyricsList(
-  lines: List<LyricLine>,
-  isSynced: Boolean,
-  sourceLabel: String,
-  trackId: String,
-  positionMs: Long,
-  accentColor: Color,
-  isPageVisible: Boolean,
-  isEn: Boolean,
-  onSeek: (Long) -> Unit,
-) {
-  val listState = rememberLazyListState()
-  val activeIndex =
-    remember(lines, positionMs, isSynced) {
-      if (isSynced) LrcParser.findActiveLineIndex(lines, positionMs) else -1
-    }
-
-  LaunchedEffect(activeIndex, trackId, isPageVisible) {
-    if (isSynced && isPageVisible && activeIndex >= 0 && !listState.isScrollInProgress) {
-      listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
-    }
-  }
-
-  LazyColumn(
-    state = listState,
-    contentPadding = PaddingValues(vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(6.dp),
-    modifier = Modifier.fillMaxSize().testTag("lyrics_lazy_column"),
-  ) {
-    itemsIndexed(
-      items = lines,
-      key = { idx, line -> "${trackId}_${idx}_${line.timestampMs ?: -1L}" },
-    ) { index, line ->
-      val isActive = isSynced && index == activeIndex
-      val isPast = isSynced && activeIndex >= 0 && index < activeIndex
-      val targetTextColor =
-        when {
-          isActive -> Color.White
-          isSynced && isPast -> TextSecondary.copy(alpha = 0.45f)
-          isSynced -> TextSecondary.copy(alpha = 0.72f)
-          else -> TextPrimary.copy(alpha = 0.90f)
-        }
-      val textColor by animateColorAsState(targetValue = targetTextColor, label = "lyric_color")
-      val rowBg by
-        animateColorAsState(
-          targetValue = if (isActive) accentColor.copy(alpha = 0.20f) else Color.Transparent,
-          label = "lyric_bg",
-        )
-
-      Row(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(SquircleShapeSmall)
-            .background(rowBg)
-            .clickable(enabled = line.timestampMs != null) {
-              line.timestampMs?.let(onSeek)
-            }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        if (line.timestampMs != null) {
-          Text(
-            text = formatDuration(line.timestampMs),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isActive) accentColor else TextSecondary.copy(alpha = 0.55f),
-            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-          )
-        }
-        Text(
-          text = line.text,
-          style =
-            if (isActive) MaterialTheme.typography.titleMedium
-            else MaterialTheme.typography.bodyLarge,
-          fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-          color = textColor,
-          modifier = Modifier.weight(1f),
-        )
-      }
-    }
-
-    item(key = "lyrics_attribution") {
-      Spacer(Modifier.height(8.dp))
-      Text(
-        text =
-          if (isEn) "Source: $sourceLabel"
-          else "출처: $sourceLabel",
-        style = MaterialTheme.typography.labelSmall,
-        color = TextSecondary.copy(alpha = 0.65f),
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-      )
     }
   }
 }
@@ -1392,6 +1335,7 @@ fun MiniSpectrumBars(color: Color, modifier: Modifier = Modifier) {
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackListRow(
   track: TrackItem,
@@ -1401,15 +1345,22 @@ fun TrackListRow(
   onClick: () -> Unit,
   onFavoriteClick: () -> Unit,
   onMoreClick: () -> Unit,
+  onLongClick: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalMacAmpSkin.current
+  val interactionModifier =
+    if (onLongClick != null) {
+      Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    } else {
+      Modifier.clickable(onClick = onClick)
+    }
   Row(
     modifier =
       modifier
         .fillMaxWidth()
         .clip(SquircleShapeMedium)
-        .clickable(onClick = onClick)
+        .then(interactionModifier)
         .padding(horizontal = 12.dp, vertical = 8.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {

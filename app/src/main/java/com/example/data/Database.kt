@@ -10,6 +10,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.R
@@ -139,6 +140,9 @@ interface TrackDao {
   @Query("UPDATE tracks SET isFavorite = :favorite WHERE id = :trackId")
   suspend fun setFavorite(trackId: String, favorite: Boolean)
 
+  @Query("UPDATE tracks SET isFavorite = :favorite WHERE id IN (:trackIds)")
+  suspend fun setTracksFavorite(trackIds: List<String>, favorite: Boolean)
+
   @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :playedAt WHERE id = :trackId")
   suspend fun recordPlay(trackId: String, playedAt: Long)
 
@@ -147,6 +151,12 @@ interface TrackDao {
 
   @Query("DELETE FROM tracks WHERE id = :trackId")
   suspend fun deleteTrack(trackId: String)
+
+  @Query("DELETE FROM tracks WHERE id IN (:trackIds)")
+  suspend fun deleteTracksByIds(trackIds: List<String>)
+
+  @Query("DELETE FROM tracks WHERE id IN (:trackIds) OR uriString LIKE :rawUriPattern")
+  suspend fun deleteBuiltInDemoTracks(trackIds: List<String>, rawUriPattern: String)
 
   @Query("UPDATE tracks SET genre = :genre WHERE id = :id AND (genre = 'Unknown' OR genre = '')")
   suspend fun updateGenreIfUnknown(id: String, genre: String)
@@ -195,8 +205,17 @@ interface LibraryDao {
   @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
   fun observePlaylists(): Flow<List<PlaylistEntity>>
 
-  @Query("SELECT * FROM playlist_tracks ORDER BY sortOrder ASC")
+  @Query("SELECT * FROM playlists WHERE name = :name LIMIT 1")
+  suspend fun getPlaylistByName(name: String): PlaylistEntity?
+
+  @Query("SELECT * FROM playlists WHERE id = :playlistId LIMIT 1")
+  suspend fun getPlaylistById(playlistId: Long): PlaylistEntity?
+
+  @Query("SELECT * FROM playlist_tracks ORDER BY playlistId ASC, sortOrder ASC")
   fun observePlaylistRefs(): Flow<List<PlaylistTrackCrossRef>>
+
+  @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY sortOrder ASC")
+  suspend fun getPlaylistRefsSnapshot(playlistId: Long): List<PlaylistTrackCrossRef>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertPlaylist(playlist: PlaylistEntity): Long
@@ -204,11 +223,37 @@ interface LibraryDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertPlaylistTrack(ref: PlaylistTrackCrossRef)
 
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertPlaylistTracks(refs: List<PlaylistTrackCrossRef>)
+
   @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
   suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: String)
 
+  @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId IN (:trackIds)")
+  suspend fun removeTracksFromPlaylist(playlistId: Long, trackIds: List<String>)
+
+  @Query("DELETE FROM playlist_tracks WHERE trackId IN (:trackIds)")
+  suspend fun removeTracksFromAllPlaylists(trackIds: List<String>)
+
+  @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
+  suspend fun clearPlaylistTracks(playlistId: Long)
+
+  @Transaction
+  suspend fun replacePlaylistTracks(playlistId: Long, refs: List<PlaylistTrackCrossRef>) {
+    clearPlaylistTracks(playlistId)
+    if (refs.isNotEmpty()) {
+      insertPlaylistTracks(refs)
+    }
+  }
+
   @Query("DELETE FROM playlists WHERE id = :playlistId")
   suspend fun deletePlaylist(playlistId: Long)
+
+  @Query("DELETE FROM playlist_tracks WHERE trackId IN (:trackIds) OR trackId NOT IN (SELECT id FROM tracks)")
+  suspend fun deleteDemoPlaylistRefs(trackIds: List<String>)
+
+  @Query("DELETE FROM playlists WHERE name = :name AND id NOT IN (SELECT DISTINCT playlistId FROM playlist_tracks)")
+  suspend fun deleteEmptyStarterPlaylist(name: String)
 
   @Query("SELECT * FROM ota_themes")
   fun observeOtaThemes(): Flow<List<OtaThemeEntity>>
@@ -254,6 +299,9 @@ interface LyricsDao {
 
   @Query("DELETE FROM lyrics_cache WHERE trackId = :trackId")
   suspend fun deleteLyricsForTrack(trackId: String)
+
+  @Query("DELETE FROM lyrics_cache WHERE trackId IN (:trackIds)")
+  suspend fun deleteLyricsForTracks(trackIds: List<String>)
 }
 
 @Dao

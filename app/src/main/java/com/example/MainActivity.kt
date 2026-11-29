@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
@@ -83,7 +84,12 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 @Serializable data object RouteLibrary
-@Serializable data class RouteCollection(val title: String, val filterKind: String, val showPlayCounts: Boolean)
+@Serializable data class RouteCollection(
+  val title: String,
+  val filterKind: String,
+  val showPlayCounts: Boolean,
+  val playlistId: Long = -1L,
+)
 @Serializable data object RouteNowPlaying
 @Serializable data object RouteQueue
 @Serializable data object RouteEqualizer
@@ -129,8 +135,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
   var showBackupDialog by remember { mutableStateOf(false) }
   var showFaqDialog by remember { mutableStateOf(false) }
 
-  // Collection cache for arbitrary folder/album/artist/playlist routes
+  // Collection cache for arbitrary custom collections
   var customCollectionTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
+  var pendingTargetPlaylistId by remember { mutableStateOf<Long?>(null) }
 
   LaunchedEffect(state.snackbarMessage) {
     state.snackbarMessage?.let { msg ->
@@ -141,7 +148,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
 
   val pickAudioFilesLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-      if (uris.isNotEmpty()) vm.importAudioFiles(uris)
+      val targetPlaylistId = pendingTargetPlaylistId
+      pendingTargetPlaylistId = null
+      if (uris.isNotEmpty()) vm.importAudioFiles(uris, targetPlaylistId)
     }
 
   val pickVaultFolderLauncher =
@@ -198,7 +207,10 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)
       }
-    context.startActivity(Intent.createChooser(intent, "MacAmp 공유"))
+    val chooserTitle =
+      if (state.settings.language == LanguageMode.EN) "Share from Hera Music Player"
+      else "헤라 뮤직 플레이어 공유"
+    context.startActivity(Intent.createChooser(intent, chooserTitle))
   }
 
   fun goHome() {
@@ -220,7 +232,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
         !currentRoute.contains("RouteNowPlaying") &&
         !currentRoute.contains("RouteQueue")
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val sheetPeekHeight = if (showPersistentSheet) 148.dp + navBarBottom else 0.dp
+    val sheetPeekHeight = if (showPersistentSheet) 156.dp + navBarBottom else 0.dp
     val isSheetExpanded =
       bottomSheetState.currentValue == SheetValue.Expanded ||
         bottomSheetState.targetValue == SheetValue.Expanded
@@ -310,7 +322,10 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
               onOpenSleepTimer = { showSleepTimerDialog = true },
               onShareTrack = {
                 state.playback.currentTrack?.let { t ->
-                  shareTextOrTrack("🎵 ${t.title} - ${t.artist} (MacAmp)")
+                  val brand =
+                    if (state.settings.language == LanguageMode.EN) "Hera Music Player"
+                    else "헤라 뮤직 플레이어"
+                  shareTextOrTrack("🎵 ${t.title} - ${t.artist} ($brand)")
                 }
               },
               onLoadLrcFile = { pickLrcFileLauncher.launch(arrayOf("*/*")) },
@@ -320,6 +335,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   navController.navigate(RouteNowPlaying)
                 }
               },
+              visualizerFrameFlow = vm.visualizerFrame,
+              visualizerMode = state.settings.visualizerMode,
+              onSelectVisualizerMode = vm::setVisualizerMode,
             )
           }
         },
@@ -332,6 +350,10 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
               .padding(
                 top = innerPadding.calculateTopPadding().coerceAtMost(8.dp),
                 bottom = if (showPersistentSheet) innerPadding.calculateBottomPadding() else 0.dp,
+              )
+              .then(
+                if (showPersistentSheet) Modifier.consumeWindowInsets(WindowInsets.navigationBars)
+                else Modifier,
               ),
           contentAlignment = Alignment.TopCenter,
         ) {
@@ -347,15 +369,23 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onSortOrderChange = vm::setSortOrder,
                   onToggleSortDirection = vm::toggleSortDirection,
                   onPlayTracks = vm::playTracks,
+                  onPlayPlaylistTracks = vm::playPlaylistTracks,
                   onToggleFavorite = vm::toggleFavorite,
-                  onOpenCollection = { title, list, showPlayCounts ->
+                  onOpenCollection = { title, list, showPlayCounts, playlistId, filterKind ->
                     customCollectionTracks = list
-                    navController.navigate(RouteCollection(title, "custom", showPlayCounts))
+                    navController.navigate(RouteCollection(title, filterKind, showPlayCounts, playlistId))
                   },
                   onOpenRecap = { navController.navigate(RouteRecap) },
                   onOpenVideo = { navController.navigate(RouteVideoPlayer) },
                   onOpenSettings = { navController.navigate(RouteSettings) },
-                  onPickAudioFiles = { pickAudioFilesLauncher.launch(arrayOf("audio/*")) },
+                  onPickAudioFiles = {
+                    pendingTargetPlaylistId = null
+                    pickAudioFilesLauncher.launch(arrayOf("audio/*"))
+                  },
+                  onPickAudioFilesForPlaylist = { playlistId ->
+                    pendingTargetPlaylistId = playlistId
+                    pickAudioFilesLauncher.launch(arrayOf("audio/*"))
+                  },
                   onPickVaultFolder = { pickVaultFolderLauncher.launch(null) },
                   onCreatePlaylist = vm::createPlaylist,
                   onAddTrackToPlaylist = vm::addTrackToPlaylist,
@@ -365,9 +395,20 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onDeleteSmartPlaylist = vm::deleteSmartPlaylist,
                   onPlayNext = vm::playNext,
                   onAddToQueue = vm::addToQueue,
-                  onShareTrack = { t -> shareTextOrTrack("🎵 ${t.title} - ${t.artist} (MacAmp)") },
+                  onShareTrack = { t ->
+                    val brand =
+                      if (state.settings.language == LanguageMode.EN) "Hera Music Player"
+                      else "헤라 뮤직 플레이어"
+                    shareTextOrTrack("🎵 ${t.title} - ${t.artist} ($brand)")
+                  },
                   onToggleMultiSelect = vm::toggleMultiSelectMode,
+                  onEnterMultiSelect = vm::enterMultiSelectMode,
+                  onExitMultiSelect = vm::exitMultiSelectMode,
                   onToggleTrackSelect = vm::toggleTrackSelection,
+                  onSelectAllTracks = vm::selectAllTracks,
+                  onClearTrackSelection = vm::clearTrackSelection,
+                  onDeleteSelectedTracks = vm::deleteSelectedLibraryTracks,
+                  onDeleteSingleTrack = { trackId -> vm.deleteLibraryTracks(listOf(trackId)) },
                   onOpenAiCoverStudio = { trackId ->
                     navController.navigate(RouteAiCoverStudio(trackId))
                   },
@@ -376,23 +417,73 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
 
               composable<RouteCollection> { entry ->
                 val args = entry.toRoute<RouteCollection>()
+                val matchedPlaylist =
+                  if (args.playlistId > 0L) {
+                    state.playlists.firstOrNull { it.id == args.playlistId }
+                  } else {
+                    null
+                  }
+                val tracksById = remember(state.tracks) { state.tracks.associateBy { it.id } }
                 val list =
-                  when (args.filterKind) {
-                    "most_played" -> state.mostPlayedTracks
-                    "favorites" -> state.favoriteTracks
-                    "recent" -> state.recentTracks
+                  when {
+                    matchedPlaylist != null ->
+                      matchedPlaylist.trackIds.mapNotNull { id -> tracksById[id] }
+                    args.filterKind == "most_played" -> state.mostPlayedTracks
+                    args.filterKind == "favorites" -> state.favoriteTracks
+                    args.filterKind == "recent" -> state.recentTracks
+                    args.filterKind == "folder" ->
+                      state.tracks.filter { it.folderName == args.title }
+                    args.filterKind == "album" ->
+                      state.tracks
+                        .filter { it.album == args.title }
+                        .sortedBy { it.title.lowercase() }
+                    args.filterKind == "artist" ->
+                      state.tracks
+                        .filter { it.artist == args.title }
+                        .sortedWith(
+                          compareBy<TrackItem> { it.album.lowercase() }.thenBy { it.title.lowercase() },
+                        )
                     else -> customCollectionTracks
                   }
                 CollectionDetailScreen(
-                  title = args.title,
+                  title = matchedPlaylist?.name ?: args.title,
                   tracks = list,
                   showPlayCounts = args.showPlayCounts,
                   activeTrackId = state.playback.currentTrack?.id,
                   language = state.settings.language,
                   onBack = { navController.popBackStack() },
                   onGoHome = ::goHome,
-                  onPlayTracks = vm::playTracks,
+                  onPlayTracks = { playList, startIdx, shuffle ->
+                    if (matchedPlaylist != null) {
+                      vm.playPlaylistTracks(matchedPlaylist.id, playList, startIdx, shuffle)
+                    } else {
+                      vm.playTracks(playList, startIdx, shuffle)
+                    }
+                  },
                   onToggleFavorite = vm::toggleFavorite,
+                  allLibraryTracks = state.tracks,
+                  canAddFiles = matchedPlaylist != null,
+                  canDeleteTracks =
+                    matchedPlaylist != null ||
+                      args.filterKind in setOf("favorites", "folder", "album", "artist"),
+                  isReorderable = matchedPlaylist != null,
+                  onPickAudioFiles = {
+                    pendingTargetPlaylistId = matchedPlaylist?.id
+                    pickAudioFilesLauncher.launch(arrayOf("audio/*"))
+                  },
+                  onAddLibraryTracks = { ids ->
+                    matchedPlaylist?.let { vm.addTracksToPlaylist(it.id, ids) }
+                  },
+                  onDeleteSelectedTracks = { ids ->
+                    when {
+                      matchedPlaylist != null -> vm.removeTracksFromPlaylist(matchedPlaylist.id, ids)
+                      args.filterKind == "favorites" -> ids.forEach(vm::toggleFavorite)
+                      else -> vm.deleteLibraryTracks(ids)
+                    }
+                  },
+                  onMoveTrack = { fromIdx, toIdx ->
+                    matchedPlaylist?.let { vm.movePlaylistTrack(it.id, fromIdx, toIdx) }
+                  },
                 )
               }
 
@@ -413,7 +504,10 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onOpenSleepTimer = { showSleepTimerDialog = true },
                   onShareTrack = {
                     state.playback.currentTrack?.let { t ->
-                      shareTextOrTrack("🎵 ${t.title} - ${t.artist} (MacAmp)")
+                      val brand =
+                        if (state.settings.language == LanguageMode.EN) "Hera Music Player"
+                        else "헤라 뮤직 플레이어"
+                      shareTextOrTrack("🎵 ${t.title} - ${t.artist} ($brand)")
                     }
                   },
                   lyricsState = state.lyricsState,
@@ -422,6 +516,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onOpenAiCoverStudio = { trackId ->
                     navController.navigate(RouteAiCoverStudio(trackId))
                   },
+                  visualizerFrameFlow = vm.visualizerFrame,
+                  visualizerMode = state.settings.visualizerMode,
+                  onSelectVisualizerMode = vm::setVisualizerMode,
                 )
               }
 
@@ -440,6 +537,8 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onClearUpcoming = vm::clearUpcomingQueue,
                   onPlayNext = vm::playNext,
                   onAddToQueue = vm::addToQueue,
+                  onUndoRemove = vm::undoRemoveQueueItem,
+                  onDismissUndo = vm::dismissRemovedQueueBanner,
                 )
               }
 
@@ -475,9 +574,12 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onOpenSleepTimer = { showSleepTimerDialog = true },
                   onOpenEqualizer = { navController.navigate(RouteEqualizer) },
                   onToggleConcurrent = vm::setConcurrentPlayback,
+                  onAudioFocusPolicyChange = vm::setAudioFocusPolicy,
                   onOpenCrossfadeSettings = { navController.navigate(RouteCrossfadeSettings) },
                   onToggleCrossfade = { enabled -> vm.setCrossfade(enabled) },
                   onCrossfadeDurationMsChange = { ms -> vm.setCrossfadeDurationMs(ms) },
+                  onCrossfadeCurveChange = vm::setCrossfadeCurve,
+                  onToggleCrossfadeOnManualSkip = vm::setCrossfadeOnManualSkip,
                   onToggleGapless = vm::setGapless,
                   onTogglePauseResumeFade = { enabled -> vm.setPauseResumeFade(enabled) },
                   onPauseRampDurationMsChange = { ms ->
@@ -505,7 +607,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onShareLibrary = {
                     val summary =
                       state.tracks.take(10).joinToString("\n") { "• ${it.title} - ${it.artist}" }
-                    shareTextOrTrack("MacAmp 내 음악 라이브러리 (${state.tracks.size}곡):\n$summary")
+                    shareTextOrTrack("헤라 뮤직 플레이어 (Hera Music Player) 내 음악 라이브러리 (${state.tracks.size}곡):\n$summary")
                   },
                   onOpenBackupRestore = { showBackupDialog = true },
                   onTogglePauseDisconnect = vm::setPauseOnDisconnect,
@@ -519,11 +621,11 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onOpenManifestInspector = { navController.navigate(RouteOtaUpdates) },
                   onSendFeedback = {
                     val mailIntent =
-                      Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@macamp.audio")).apply {
-                        putExtra(Intent.EXTRA_SUBJECT, "MacAmp Feedback (v1.2.0)")
+                      Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@heramusic.audio")).apply {
+                        putExtra(Intent.EXTRA_SUBJECT, "Hera Music Player Feedback (v1.2.0)")
                       }
                     runCatching { context.startActivity(mailIntent) }
-                      .onFailure { shareTextOrTrack("MacAmp Feedback (v1.2.0)") }
+                      .onFailure { shareTextOrTrack("Hera Music Player Feedback (v1.2.0)") }
                   },
                 )
               }
@@ -535,6 +637,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onGoHome = ::goHome,
                   onToggleCrossfade = { enabled -> vm.setCrossfade(enabled) },
                   onCrossfadeDurationMsChange = { ms -> vm.setCrossfadeDurationMs(ms) },
+                  onCrossfadeCurveChange = vm::setCrossfadeCurve,
+                  onToggleCrossfadeOnManualSkip = vm::setCrossfadeOnManualSkip,
+                  onAudioFocusPolicyChange = vm::setAudioFocusPolicy,
                 )
               }
 
@@ -621,7 +726,10 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
       onDismiss = { showScanDialog = false },
       onScanMediaStore = { triggerMediaStoreScan() },
       onPickVaultFolder = { pickVaultFolderLauncher.launch(null) },
-      onPickMp3Files = { pickAudioFilesLauncher.launch(arrayOf("audio/*")) },
+      onPickMp3Files = {
+        pendingTargetPlaylistId = null
+        pickAudioFilesLauncher.launch(arrayOf("audio/*"))
+      },
     )
   }
 
@@ -629,12 +737,15 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
     BackupRestoreDialog(
       lastBackup = state.settings.lastBackupTimestamp,
       onDismiss = { showBackupDialog = false },
-      onExportJson = { exportBackupLauncher.launch("macamp_backup.json") },
+      onExportJson = { exportBackupLauncher.launch("hera_music_player_backup.json") },
       onImportJson = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
     )
   }
 
   if (showFaqDialog) {
-    FaqDialog(onDismiss = { showFaqDialog = false })
+    FaqDialog(
+      onDismiss = { showFaqDialog = false },
+      isEn = state.settings.language == LanguageMode.EN,
+    )
   }
 }

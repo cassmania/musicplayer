@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.model.CrossfadeCurve
 import com.example.playback.CrossfadeMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +23,32 @@ class CrossfadeMathTest {
       val powerSum = outG * outG + inG * inG
       assertEquals(1f, powerSum, 0.002f)
     }
+  }
+
+  @Test
+  fun linearAndSCurveGains_sumToUnityAndStayBounded() {
+    val steps = listOf(0f, 0.2f, 0.5f, 0.8f, 1f)
+    for (t in steps) {
+      val linOut = CrossfadeMath.outgoingGain(t, CrossfadeCurve.LINEAR)
+      val linIn = CrossfadeMath.incomingGain(t, CrossfadeCurve.LINEAR)
+      assertEquals(1f, linOut + linIn, 0.001f)
+
+      val sOut = CrossfadeMath.outgoingGain(t, CrossfadeCurve.S_CURVE)
+      val sIn = CrossfadeMath.incomingGain(t, CrossfadeCurve.S_CURVE)
+      assertEquals(1f, sOut + sIn, 0.001f)
+    }
+    assertEquals(0.5f, CrossfadeMath.outgoingGain(0.5f, CrossfadeCurve.S_CURVE), 0.001f)
+    assertTrue(CrossfadeMath.incomingGain(0.25f, CrossfadeCurve.S_CURVE) < 0.25f)
+    assertTrue(CrossfadeMath.incomingGain(0.75f, CrossfadeCurve.S_CURVE) > 0.75f)
+  }
+
+  @Test
+  fun manualSkipFadeMs_capsAt2500AndRespectsRemainingAndNextDurations() {
+    assertEquals(2500L, CrossfadeMath.computeManualSkipFadeMs(6000, 120_000L, 180_000L))
+    assertEquals(1200L, CrossfadeMath.computeManualSkipFadeMs(1200, 60_000L, 120_000L))
+    assertEquals(0L, CrossfadeMath.computeManualSkipFadeMs(4000, 300L, 180_000L))
+    assertEquals(900L, CrossfadeMath.computeManualSkipFadeMs(4000, 1000L, 180_000L))
+    assertEquals(0L, CrossfadeMath.computeManualSkipFadeMs(4000, 60_000L, 1500L))
   }
 
   @Test

@@ -91,6 +91,25 @@ object QueueManager {
     return QueueState(entries = mutable, currentIndex = updatedCurrentIndex)
   }
 
+  fun insertAt(
+    entries: List<QueueEntry>,
+    currentIndex: Int,
+    entry: QueueEntry,
+    targetIndex: Int,
+  ): QueueState {
+    if (entries.isEmpty()) {
+      return QueueState(entries = listOf(entry), currentIndex = 0)
+    }
+    val safeTarget = targetIndex.coerceIn(0, entries.size)
+    val mutable = entries.toMutableList()
+    mutable.add(safeTarget, entry)
+    val safeCurrent = currentIndex.coerceIn(0, entries.lastIndex)
+    val updatedCurrentIndex =
+      if (safeTarget <= safeCurrent) (safeCurrent + 1).coerceIn(0, mutable.lastIndex)
+      else safeCurrent
+    return QueueState(entries = mutable, currentIndex = updatedCurrentIndex)
+  }
+
   fun clearUpcoming(entries: List<QueueEntry>, currentIndex: Int): QueueState {
     if (entries.isEmpty() || currentIndex !in entries.indices || currentIndex >= entries.lastIndex) {
       return QueueState(entries, currentIndex)
@@ -201,5 +220,73 @@ object QueueManager {
       entries = restored,
       currentIndex = restoredIndex.coerceIn(0, restored.lastIndex.coerceAtLeast(0)),
     )
+  }
+
+  fun moveTrackId(
+    trackIds: List<String>,
+    fromIndex: Int,
+    toIndex: Int,
+  ): List<String> {
+    if (fromIndex !in trackIds.indices || toIndex !in trackIds.indices || fromIndex == toIndex) {
+      return trackIds
+    }
+    val mutable = trackIds.toMutableList()
+    val moved = mutable.removeAt(fromIndex)
+    mutable.add(toIndex, moved)
+    return mutable
+  }
+
+  fun reorderQueueEntriesToMatchIds(
+    entries: List<QueueEntry>,
+    currentIndex: Int,
+    orderedTrackIds: List<String>,
+  ): QueueState {
+    if (entries.isEmpty()) return QueueState(emptyList(), 0)
+    val safeCurrent = entries.getOrNull(currentIndex)
+    val buckets = entries.groupBy { it.track.id }.mapValues { it.value.toMutableList() }
+    val reordered = mutableListOf<QueueEntry>()
+    val consumedIds = mutableSetOf<Long>()
+
+    orderedTrackIds.forEach { trackId ->
+      val nextMatch = buckets[trackId]?.firstOrNull { consumedIds.add(it.instanceId) }
+      if (nextMatch != null) {
+        reordered.add(nextMatch)
+      }
+    }
+    entries.forEach { entry ->
+      if (consumedIds.add(entry.instanceId)) {
+        reordered.add(entry)
+      }
+    }
+
+    val updatedIndex =
+      safeCurrent?.let { cur ->
+        reordered.indexOfFirst { it.instanceId == cur.instanceId }.takeIf { it >= 0 }
+      } ?: 0
+
+    return QueueState(
+      entries = reordered,
+      currentIndex = updatedIndex.coerceIn(0, reordered.lastIndex.coerceAtLeast(0)),
+    )
+  }
+
+  fun removeTracksByIds(
+    entries: List<QueueEntry>,
+    currentIndex: Int,
+    deletedIds: Set<String>,
+  ): QueueState {
+    if (entries.isEmpty() || deletedIds.isEmpty()) {
+      return QueueState(entries, currentIndex.coerceIn(0, entries.lastIndex.coerceAtLeast(0)))
+    }
+    val currentInstanceId = entries.getOrNull(currentIndex)?.instanceId
+    val remaining = entries.filter { it.track.id !in deletedIds }
+    if (remaining.isEmpty()) {
+      return QueueState(emptyList(), 0)
+    }
+    val newIndex =
+      currentInstanceId?.let { id ->
+        remaining.indexOfFirst { it.instanceId == id }.takeIf { it >= 0 }
+      } ?: currentIndex.coerceIn(0, remaining.lastIndex)
+    return QueueState(entries = remaining, currentIndex = newIndex)
   }
 }

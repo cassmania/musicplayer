@@ -17,12 +17,14 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -41,6 +44,7 @@ import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
@@ -59,7 +63,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +85,8 @@ import com.example.model.TrackItem
 import com.example.ui.theme.LocalMacAmpSkin
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Floating live synced-LRC caption pill anchored on the playback artwork stage when the
@@ -226,7 +235,9 @@ fun SyncedLyricsOverlay(
               val tagText =
                 when {
                   lyricsState.isInstrumental -> if (isEn) "INSTRUMENTAL" else "연주곡"
-                  lyricsState.isSynced -> "LRC"
+                  lyricsState.sourceLabel.contains("ID3", ignoreCase = true) ->
+                    if (lyricsState.isSynced) "ID3 SYNCED" else "ID3 TAG"
+                  lyricsState.isSynced -> "SYNCED"
                   else -> "PLAIN"
                 }
               Box(
@@ -246,7 +257,8 @@ fun SyncedLyricsOverlay(
             }
           }
           Text(
-            text = track?.let { "${it.title} · ${it.artist}" } ?: "MacAmp",
+            text = track?.let { "${it.title} · ${it.artist}" }
+              ?: if (isEn) "Hera Music Player" else "헤라 뮤직 플레이어",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
             maxLines = 1,
@@ -320,7 +332,9 @@ fun SyncedLyricsOverlay(
                 modifier = Modifier.size(34.dp),
               )
               Text(
-                text = if (isEn) "Fetching synced LRC lyrics..." else "싱크 가사(LRC)를 불러오는 중...",
+                text =
+                  if (isEn) "Reading embedded ID3 tags & synced lyrics..."
+                  else "내장 ID3 태그 및 싱크 가사를 불러오는 중...",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary,
                 textAlign = TextAlign.Center,
@@ -357,7 +371,7 @@ fun SyncedLyricsOverlay(
                 }
               }
             } else {
-              OverlaySyncedLyricsList(
+              SyncedLyricsViewport(
                 lines = lyricsState.lines,
                 isSynced = lyricsState.isSynced,
                 sourceLabel = "${lyricsState.matchedTitle} · ${lyricsState.matchedArtist} (${lyricsState.sourceLabel})",
@@ -367,6 +381,7 @@ fun SyncedLyricsOverlay(
                 isVisible = visible,
                 isEn = isEn,
                 onSeek = onSeek,
+                listTestTag = "lyrics_overlay_list",
               )
             }
           }
@@ -455,8 +470,13 @@ fun SyncedLyricsOverlay(
   }
 }
 
+/**
+ * Reusable synchronized lyrics viewport that centers the active lyric line in time with playback,
+ * animates per-line progress, supports tap-to-seek, and pauses auto-follow cleanly when the user
+ * drags manually (with a quick "Sync to Playing" pill and idle resume).
+ */
 @Composable
-private fun OverlaySyncedLyricsList(
+fun SyncedLyricsViewport(
   lines: List<LyricLine>,
   isSynced: Boolean,
   sourceLabel: String,
@@ -466,101 +486,223 @@ private fun OverlaySyncedLyricsList(
   isVisible: Boolean,
   isEn: Boolean,
   onSeek: (Long) -> Unit,
+  listTestTag: String = "lyrics_lazy_column",
+  modifier: Modifier = Modifier,
 ) {
   val listState = rememberLazyListState()
+  val scope = rememberCoroutineScope()
+  val density = LocalDensity.current
+  val defaultCenterOffsetPx = with(density) { 110.dp.roundToPx() }
+  var autoFollowEnabled by remember(trackId) { mutableStateOf(true) }
+
   val activeIndex =
     remember(lines, positionMs, isSynced) {
       if (isSynced) LrcParser.findActiveLineIndex(lines, positionMs) else -1
     }
 
-  LaunchedEffect(activeIndex, trackId, isVisible) {
-    if (isSynced && isVisible && activeIndex >= 0 && !listState.isScrollInProgress) {
-      listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+  val activeLineProgress =
+    remember(lines, activeIndex, positionMs, isSynced) {
+      if (isSynced && activeIndex >= 0) {
+        LrcParser.lineProgressFraction(lines, activeIndex, positionMs)
+      } else {
+        0f
+      }
+    }
+
+  LaunchedEffect(listState.interactionSource, trackId) {
+    listState.interactionSource.interactions.collect { interaction ->
+      if (interaction is DragInteraction.Start) {
+        autoFollowEnabled = false
+      }
     }
   }
 
-  LazyColumn(
-    state = listState,
-    contentPadding = PaddingValues(vertical = 10.dp),
-    verticalArrangement = Arrangement.spacedBy(6.dp),
-    modifier = Modifier.fillMaxSize().testTag("lyrics_overlay_list"),
-  ) {
-    itemsIndexed(
-      items = lines,
-      key = { idx, line -> "${trackId}_${idx}_${line.timestampMs ?: -1L}" },
-    ) { index, line ->
-      val isActive = isSynced && index == activeIndex
-      val isPast = isSynced && activeIndex >= 0 && index < activeIndex
-      val targetTextColor =
-        when {
-          isActive -> Color.White
-          isSynced && isPast -> TextSecondary.copy(alpha = 0.42f)
-          isSynced -> TextSecondary.copy(alpha = 0.72f)
-          else -> TextPrimary.copy(alpha = 0.92f)
-        }
-      val textColor by animateColorAsState(
-        targetValue = targetTextColor,
-        animationSpec = tween(220),
-        label = "overlay_lyric_text_color",
-      )
-      val rowBg by animateColorAsState(
-        targetValue = if (isActive) accentColor.copy(alpha = 0.24f) else Color.Transparent,
-        animationSpec = tween(220),
-        label = "overlay_lyric_bg",
-      )
-      val scale by animateFloatAsState(
-        targetValue = if (isActive) 1.02f else 0.98f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "overlay_lyric_scale",
-      )
+  LaunchedEffect(autoFollowEnabled, listState.isScrollInProgress, trackId) {
+    if (!autoFollowEnabled && !listState.isScrollInProgress && isSynced) {
+      delay(5500L)
+      autoFollowEnabled = true
+    }
+  }
 
-      Row(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-              scaleX = scale
-              scaleY = scale
+  suspend fun scrollToCenterActive(idx: Int) {
+    if (idx !in lines.indices) return
+    val layoutInfo = listState.layoutInfo
+    val viewportH = layoutInfo.viewportSize.height
+    val itemH =
+      layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }?.size
+        ?: layoutInfo.visibleItemsInfo.firstOrNull()?.size
+        ?: 0
+    val centerOffset =
+      if (viewportH > 0 && itemH > 0) {
+        -((viewportH - itemH) / 2).coerceAtLeast(0)
+      } else {
+        -defaultCenterOffsetPx
+      }
+    listState.animateScrollToItem(idx, scrollOffset = centerOffset)
+  }
+
+  LaunchedEffect(activeIndex, trackId, isVisible, autoFollowEnabled) {
+    if (isSynced && isVisible && autoFollowEnabled && activeIndex >= 0 && !listState.isScrollInProgress) {
+      scrollToCenterActive(activeIndex)
+    }
+  }
+
+  Box(modifier = modifier.fillMaxSize()) {
+    LazyColumn(
+      state = listState,
+      contentPadding = PaddingValues(top = 18.dp, bottom = 52.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+      modifier = Modifier.fillMaxSize().testTag(listTestTag),
+    ) {
+      itemsIndexed(
+        items = lines,
+        key = { idx, line -> "${trackId}_${idx}_${line.timestampMs ?: -1L}" },
+      ) { index, line ->
+        val isActive = isSynced && index == activeIndex
+        val isPast = isSynced && activeIndex >= 0 && index < activeIndex
+        val targetTextColor =
+          when {
+            isActive -> Color.White
+            isSynced && isPast -> TextSecondary.copy(alpha = 0.44f)
+            isSynced -> TextSecondary.copy(alpha = 0.74f)
+            else -> TextPrimary.copy(alpha = 0.92f)
+          }
+        val textColor by animateColorAsState(
+          targetValue = targetTextColor,
+          animationSpec = tween(220),
+          label = "synced_lyric_text_color",
+        )
+        val rowBg by animateColorAsState(
+          targetValue = if (isActive) accentColor.copy(alpha = 0.24f) else Color.Transparent,
+          animationSpec = tween(220),
+          label = "synced_lyric_bg",
+        )
+        val scale by animateFloatAsState(
+          targetValue = if (isActive) 1.02f else 0.985f,
+          animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+          label = "synced_lyric_scale",
+        )
+
+        Column(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+              }
+              .clip(SquircleShapeSmall)
+              .background(rowBg)
+              .then(
+                if (isActive) {
+                  Modifier.border(0.8.dp, accentColor.copy(alpha = 0.45f), SquircleShapeSmall)
+                } else {
+                  Modifier
+                },
+              )
+              .clickable(enabled = line.timestampMs != null) {
+                line.timestampMs?.let { ts ->
+                  autoFollowEnabled = true
+                  onSeek(ts)
+                }
+              }
+              .padding(horizontal = 12.dp, vertical = 10.dp)
+              .testTag("synced_lyric_line_$index"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            if (line.timestampMs != null) {
+              Text(
+                text = formatDuration(line.timestampMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isActive) accentColor else TextSecondary.copy(alpha = 0.55f),
+                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+              )
             }
-            .heightIn(min = 48.dp)
-            .clip(SquircleShapeSmall)
-            .background(rowBg)
-            .clickable(enabled = line.timestampMs != null) {
-              line.timestampMs?.let(onSeek)
+            Text(
+              text = line.text,
+              style =
+                if (isActive) MaterialTheme.typography.titleMedium
+                else MaterialTheme.typography.bodyLarge,
+              fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+              color = textColor,
+              modifier = Modifier.weight(1f),
+            )
+          }
+          if (isActive) {
+            Spacer(Modifier.height(6.dp))
+            Box(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .height(3.dp)
+                  .clip(RoundedCornerShape(2.dp))
+                  .background(Color.White.copy(alpha = 0.14f)),
+            ) {
+              Box(
+                modifier =
+                  Modifier
+                    .fillMaxWidth(activeLineProgress.coerceIn(0.04f, 1f))
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(accentColor),
+              )
             }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        if (line.timestampMs != null) {
-          Text(
-            text = formatDuration(line.timestampMs),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isActive) accentColor else TextSecondary.copy(alpha = 0.55f),
-            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-          )
+          }
         }
+      }
+
+      item(key = "lyrics_attribution_footer") {
+        Spacer(Modifier.height(6.dp))
         Text(
-          text = line.text,
-          style =
-            if (isActive) MaterialTheme.typography.titleMedium
-            else MaterialTheme.typography.bodyLarge,
-          fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-          color = textColor,
-          modifier = Modifier.weight(1f),
+          text = if (isEn) "Source: $sourceLabel" else "출처: $sourceLabel",
+          style = MaterialTheme.typography.labelSmall,
+          color = TextSecondary.copy(alpha = 0.65f),
+          textAlign = TextAlign.Center,
+          modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         )
       }
     }
 
-    item(key = "overlay_lyrics_source") {
-      Spacer(Modifier.height(6.dp))
-      Text(
-        text = if (isEn) "Source: $sourceLabel" else "출처: $sourceLabel",
-        style = MaterialTheme.typography.labelSmall,
-        color = TextSecondary.copy(alpha = 0.65f),
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-      )
+    AnimatedVisibility(
+      visible = isSynced && !autoFollowEnabled && activeIndex >= 0,
+      enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+      exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 2 },
+      modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+    ) {
+      Row(
+        modifier =
+          Modifier
+            .heightIn(min = 48.dp)
+            .shadow(10.dp, CircleShape)
+            .clip(CircleShape)
+            .background(Color(0xE6141926))
+            .border(0.9.dp, accentColor.copy(alpha = 0.7f), CircleShape)
+            .clickable {
+              autoFollowEnabled = true
+              scope.launch { scrollToCenterActive(activeIndex) }
+            }
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag("lyrics_resync_pill"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.MyLocation,
+          contentDescription = null,
+          tint = accentColor,
+          modifier = Modifier.size(16.dp),
+        )
+        Text(
+          text = if (isEn) "Sync to Playing" else "현재 위치로 동기화",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = Color.White,
+        )
+      }
     }
   }
 }

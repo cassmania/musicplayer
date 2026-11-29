@@ -6,10 +6,13 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AudioFocusPolicy
+import com.example.model.CrossfadeCurve
 import com.example.model.GlassBlurIntensity
 import com.example.model.LanguageMode
 import com.example.model.PlayerSettings
 import com.example.model.SortOrder
+import com.example.model.VisualizerDisplayMode
 import com.example.playback.CrossfadeMath
 import com.example.playback.PauseResumeGainRampMath
 import kotlinx.coroutines.flow.Flow
@@ -34,9 +37,12 @@ class SettingsStore(private val context: Context) {
     val BASS_BOOST = intPreferencesKey("bass_boost")
     val VIRTUALIZER = intPreferencesKey("virtualizer")
     val CONCURRENT_PLAYBACK = booleanPreferencesKey("concurrent_playback")
+    val AUDIO_FOCUS_POLICY = stringPreferencesKey("audio_focus_policy")
     val CROSSFADE_ENABLED = booleanPreferencesKey("crossfade_enabled")
     val CROSSFADE_DURATION = intPreferencesKey("crossfade_duration")
     val CROSSFADE_DURATION_MS = intPreferencesKey("crossfade_duration_ms")
+    val CROSSFADE_CURVE = stringPreferencesKey("crossfade_curve")
+    val CROSSFADE_ON_MANUAL_SKIP = booleanPreferencesKey("crossfade_on_manual_skip")
     val GAPLESS_ENABLED = booleanPreferencesKey("gapless_enabled")
     val PAUSE_RESUME_FADE_ENABLED = booleanPreferencesKey("pause_resume_fade_enabled")
     val PAUSE_RAMP_DURATION_MS = intPreferencesKey("pause_ramp_duration_ms")
@@ -45,6 +51,7 @@ class SettingsStore(private val context: Context) {
     val PAUSE_ON_DISCONNECT = booleanPreferencesKey("pause_on_disconnect")
     val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
     val DOCK_FLOATING_GLOW = booleanPreferencesKey("dock_floating_glow")
+    val VISUALIZER_MODE = stringPreferencesKey("visualizer_mode")
     val LANGUAGE_CODE = stringPreferencesKey("language_code")
     val LIBRARY_SORT_ORDER = stringPreferencesKey("library_sort_order")
     val LIBRARY_SORT_ASCENDING = booleanPreferencesKey("library_sort_ascending")
@@ -76,6 +83,17 @@ class SettingsStore(private val context: Context) {
         (prefs[Keys.CROSSFADE_DURATION_MS] ?: ((prefs[Keys.CROSSFADE_DURATION] ?: 4) * 1000))
           .coerceIn(CrossfadeMath.MIN_DURATION_MS, CrossfadeMath.MAX_DURATION_MS)
 
+      val legacyConcurrent = prefs[Keys.CONCURRENT_PLAYBACK] ?: false
+      val savedFocusPolicy =
+        prefs[Keys.AUDIO_FOCUS_POLICY]?.let { name ->
+          AudioFocusPolicy.entries.firstOrNull { it.name == name }
+        } ?: if (legacyConcurrent) AudioFocusPolicy.CONCURRENT_MIX else AudioFocusPolicy.PAUSE_AND_DUCK
+
+      val savedCrossfadeCurve =
+        prefs[Keys.CROSSFADE_CURVE]?.let { name ->
+          CrossfadeCurve.entries.firstOrNull { it.name == name }
+        } ?: CrossfadeCurve.EQUAL_POWER
+
       val savedPauseRampMs =
         (prefs[Keys.PAUSE_RAMP_DURATION_MS] ?: PauseResumeGainRampMath.DEFAULT_PAUSE_RAMP_MS)
           .coerceIn(PauseResumeGainRampMath.MIN_DURATION_MS, PauseResumeGainRampMath.MAX_DURATION_MS)
@@ -83,6 +101,11 @@ class SettingsStore(private val context: Context) {
       val savedResumeRampMs =
         (prefs[Keys.RESUME_RAMP_DURATION_MS] ?: PauseResumeGainRampMath.DEFAULT_RESUME_RAMP_MS)
           .coerceIn(PauseResumeGainRampMath.MIN_DURATION_MS, PauseResumeGainRampMath.MAX_DURATION_MS)
+
+      val savedVisualizerMode =
+        prefs[Keys.VISUALIZER_MODE]?.let { name ->
+          VisualizerDisplayMode.entries.firstOrNull { it.name == name }
+        } ?: VisualizerDisplayMode.SPECTRUM
 
       PlayerSettings(
         activeSkinId = prefs[Keys.ACTIVE_SKIN_ID] ?: "royal_blue",
@@ -94,9 +117,12 @@ class SettingsStore(private val context: Context) {
         reverbIndex = prefs[Keys.REVERB_INDEX] ?: 5,
         bassBoost = prefs[Keys.BASS_BOOST] ?: 650,
         virtualizer = prefs[Keys.VIRTUALIZER] ?: 700,
-        concurrentPlayback = prefs[Keys.CONCURRENT_PLAYBACK] ?: false,
+        concurrentPlayback = savedFocusPolicy == AudioFocusPolicy.CONCURRENT_MIX,
+        audioFocusPolicy = savedFocusPolicy,
         crossfadeEnabled = prefs[Keys.CROSSFADE_ENABLED] ?: false,
         crossfadeDurationMs = savedCrossfadeMs,
+        crossfadeCurve = savedCrossfadeCurve,
+        crossfadeOnManualSkip = prefs[Keys.CROSSFADE_ON_MANUAL_SKIP] ?: true,
         gaplessEnabled = prefs[Keys.GAPLESS_ENABLED] ?: true,
         pauseResumeFadeEnabled = prefs[Keys.PAUSE_RESUME_FADE_ENABLED] ?: true,
         pauseRampDurationMs = savedPauseRampMs,
@@ -105,6 +131,7 @@ class SettingsStore(private val context: Context) {
         pauseOnDisconnect = prefs[Keys.PAUSE_ON_DISCONNECT] ?: true,
         notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
         dockFloatingGlow = prefs[Keys.DOCK_FLOATING_GLOW] ?: true,
+        visualizerMode = savedVisualizerMode,
         language = if (prefs[Keys.LANGUAGE_CODE] == "en") LanguageMode.EN else LanguageMode.KO,
         librarySortOrder = savedSort,
         librarySortAscending = savedSortAsc,
@@ -143,7 +170,16 @@ class SettingsStore(private val context: Context) {
   }
 
   suspend fun setConcurrentPlayback(enabled: Boolean) {
-    context.dataStore.edit { it[Keys.CONCURRENT_PLAYBACK] = enabled }
+    val policy =
+      if (enabled) AudioFocusPolicy.CONCURRENT_MIX else AudioFocusPolicy.PAUSE_AND_DUCK
+    setAudioFocusPolicy(policy)
+  }
+
+  suspend fun setAudioFocusPolicy(policy: AudioFocusPolicy) {
+    context.dataStore.edit {
+      it[Keys.AUDIO_FOCUS_POLICY] = policy.name
+      it[Keys.CONCURRENT_PLAYBACK] = (policy == AudioFocusPolicy.CONCURRENT_MIX)
+    }
   }
 
   suspend fun setCrossfade(enabled: Boolean, durationMs: Int? = null) {
@@ -155,6 +191,14 @@ class SettingsStore(private val context: Context) {
         it[Keys.CROSSFADE_DURATION] = (clamped / 1000f).roundToInt().coerceAtLeast(1)
       }
     }
+  }
+
+  suspend fun setCrossfadeCurve(curve: CrossfadeCurve) {
+    context.dataStore.edit { it[Keys.CROSSFADE_CURVE] = curve.name }
+  }
+
+  suspend fun setCrossfadeOnManualSkip(enabled: Boolean) {
+    context.dataStore.edit { it[Keys.CROSSFADE_ON_MANUAL_SKIP] = enabled }
   }
 
   suspend fun setGapless(enabled: Boolean) {
@@ -193,6 +237,10 @@ class SettingsStore(private val context: Context) {
 
   suspend fun setDockFloatingGlow(enabled: Boolean) {
     context.dataStore.edit { it[Keys.DOCK_FLOATING_GLOW] = enabled }
+  }
+
+  suspend fun setVisualizerMode(mode: VisualizerDisplayMode) {
+    context.dataStore.edit { it[Keys.VISUALIZER_MODE] = mode.name }
   }
 
   suspend fun setLanguage(language: LanguageMode) {

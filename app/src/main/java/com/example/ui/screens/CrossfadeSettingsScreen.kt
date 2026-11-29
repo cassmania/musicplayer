@@ -65,7 +65,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.model.AudioFocusPolicy
+import com.example.model.CrossfadeCurve
 import com.example.model.LanguageMode
+import com.example.playback.AudioFocusState
 import com.example.playback.CrossfadeMath
 import com.example.playback.CrossfadeStatus
 import com.example.ui.components.SquircleShapeLarge
@@ -84,6 +87,9 @@ fun CrossfadeSettingsScreen(
   onGoHome: () -> Unit,
   onToggleCrossfade: (Boolean) -> Unit,
   onCrossfadeDurationMsChange: (Int) -> Unit,
+  onCrossfadeCurveChange: (CrossfadeCurve) -> Unit = {},
+  onToggleCrossfadeOnManualSkip: (Boolean) -> Unit = {},
+  onAudioFocusPolicyChange: (AudioFocusPolicy) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val isEn = state.settings.language == LanguageMode.EN
@@ -210,9 +216,10 @@ fun CrossfadeSettingsScreen(
         )
       }
 
-      // Live Equal-Power Curve Card
+      // Live Curve Preview Card
       CrossfadeCurveCard(
         durationMs = durationMs,
+        curve = s.crossfadeCurve,
         crossfadeEnabled = s.crossfadeEnabled,
         crossfadeStatus = state.crossfadeStatus,
         accent = accent,
@@ -494,6 +501,188 @@ fun CrossfadeSettingsScreen(
         }
       }
 
+      // Crossfade Curve & Manual Skip Options Card
+      Column(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .clip(SquircleShapeLarge)
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(0.9.dp, Color.White.copy(alpha = 0.14f), SquircleShapeLarge)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Text(
+          text = if (isEn) "Crossfade Curve Shape" else "크로스페이드 페이드 곡선",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = TextPrimary,
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          CrossfadeCurve.entries.forEach { curve ->
+            val selected = s.crossfadeCurve == curve
+            Box(
+              modifier =
+                Modifier
+                  .weight(1f)
+                  .heightIn(min = 48.dp)
+                  .clip(RoundedCornerShape(14.dp))
+                  .background(if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.06f))
+                  .border(
+                    width = 1.dp,
+                    color = if (selected) accent else Color.White.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(14.dp),
+                  )
+                  .clickable { onCrossfadeCurveChange(curve) }
+                  .padding(horizontal = 8.dp, vertical = 8.dp)
+                  .testTag("crossfade_curve_${curve.name.lowercase()}"),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = if (isEn) curve.labelEn else curve.labelKo,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) Color.White else TextSecondary,
+                textAlign = TextAlign.Center,
+              )
+            }
+          }
+        }
+
+        Row(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(14.dp))
+              .background(Color.White.copy(alpha = 0.05f))
+              .clickable { onToggleCrossfadeOnManualSkip(!s.crossfadeOnManualSkip) }
+              .padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(
+              text = if (isEn) "Crossfade on Manual Skip" else "수동 곡 넘김 시 크로스페이드",
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = TextPrimary,
+            )
+            Text(
+              text =
+                if (isEn) "Applies up to 2,500 ms smooth transition when pressing Next or Previous"
+                else "다음·이전 곡 버튼을 누를 때도 최대 2,500 ms로 자연스럽게 전환합니다",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+          Switch(
+            checked = s.crossfadeOnManualSkip,
+            onCheckedChange = onToggleCrossfadeOnManualSkip,
+            colors =
+              SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = accent,
+                uncheckedThumbColor = Color(0xFFB0B7C3),
+                uncheckedTrackColor = Color(0xFF3E424B),
+              ),
+            modifier = Modifier.testTag("crossfade_manual_skip_switch"),
+          )
+        }
+      }
+
+      // Media3 Audio Focus Coordinator Card
+      Column(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .clip(SquircleShapeLarge)
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(0.9.dp, Color.White.copy(alpha = 0.14f), SquircleShapeLarge)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        val focusStatus = state.audioFocusStatus
+        val focusLabel =
+          when (focusStatus.state) {
+            AudioFocusState.FOCUSED -> if (isEn) "FOCUSED" else "포커스 활성"
+            AudioFocusState.DUCKED -> if (isEn) "DUCKED (${(focusStatus.focusGainMultiplier * 100).roundToInt()}%)" else "볼륨 낮춤 (${(focusStatus.focusGainMultiplier * 100).roundToInt()}%)"
+            AudioFocusState.PAUSED_TRANSIENT -> if (isEn) "PAUSED (TRANSIENT)" else "일시 중단 대기"
+            AudioFocusState.PAUSED_PERMANENT -> if (isEn) "FOCUS LOST" else "포커스 해제됨"
+            AudioFocusState.CONCURRENT_MIX -> if (isEn) "CONCURRENT MIX" else "동시 재생 모드"
+            AudioFocusState.IDLE -> if (isEn) "IDLE" else "대기 중"
+          }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = if (isEn) "Media3 Audio Focus Policy" else "Media3 오디오 포커스 정책",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = TextPrimary,
+            )
+            Text(
+              text = focusStatus.audioUsageLabel,
+              style = MaterialTheme.typography.labelSmall,
+              color = TextSecondary,
+            )
+          }
+          Box(
+            modifier =
+              Modifier
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.22f))
+                .border(0.8.dp, accent.copy(alpha = 0.45f), CircleShape)
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .testTag("crossfade_audio_focus_status_badge"),
+          ) {
+            Text(
+              text = focusLabel,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color = Color.White,
+            )
+          }
+        }
+
+        AudioFocusPolicy.entries.forEach { policy ->
+          val selected = s.audioFocusPolicy == policy
+          Column(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (selected) accent.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.05f))
+                .border(
+                  width = 1.dp,
+                  color = if (selected) accent else Color.White.copy(alpha = 0.12f),
+                  shape = RoundedCornerShape(14.dp),
+                )
+                .clickable { onAudioFocusPolicyChange(policy) }
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("audio_focus_policy_${policy.name.lowercase()}"),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+          ) {
+            Text(
+              text = if (isEn) policy.labelEn else policy.labelKo,
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+              color = if (selected) Color.White else TextPrimary,
+            )
+            Text(
+              text = if (isEn) policy.descriptionEn else policy.descriptionKo,
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+            )
+          }
+        }
+      }
+
       // Engine Behavior Note
       Row(
         modifier =
@@ -515,9 +704,9 @@ fun CrossfadeSettingsScreen(
         Text(
           text =
             if (isEn) {
-              "Media3 ExoPlayer fades tracks using an equal-power cosine/sine curve for ${durationMs} ms. Tracks shorter than 2,000 ms skip crossfading, and short tracks cap overlap at 42% of track length."
+              "Dual-deck Media3 ExoPlayer coordinates a unified USAGE_MEDIA audio focus request across crossfade handoffs (${s.crossfadeCurve.labelEn}, ${durationMs} ms). Tracks under 2,000 ms skip crossfading."
             } else {
-              "Media3 ExoPlayer가 등전력 코사인/사인 곡선으로 ${durationMs} ms 동안 두 트랙을 겹쳐 전환합니다. 2,000 ms 미만 곡은 페이드를 건너뛰며, 짧은 곡은 최대 42% 길이로 자동 제한됩니다."
+              "듀얼 덱 Media3 ExoPlayer가 단일 USAGE_MEDIA 오디오 포커스를 공유하여 ${s.crossfadeCurve.labelKo} 곡선(${durationMs} ms)으로 전환 중에도 전화·알림 볼륨 덕킹을 일관되게 처리합니다. 2,000 ms 미만 곡은 페이드를 건너뜁니다."
             },
           style = MaterialTheme.typography.bodySmall,
           color = TextSecondary,
@@ -532,12 +721,14 @@ fun CrossfadeSettingsScreen(
 @Composable
 private fun CrossfadeCurveCard(
   durationMs: Int,
+  curve: CrossfadeCurve,
   crossfadeEnabled: Boolean,
   crossfadeStatus: CrossfadeStatus,
   accent: Color,
   isEn: Boolean,
 ) {
   val incomingColor = Color(0xFF4ADE80)
+  val activeCurve = if (crossfadeStatus.isCrossfading) crossfadeStatus.curve else curve
   Column(
     modifier =
       Modifier
@@ -554,7 +745,9 @@ private fun CrossfadeCurveCard(
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(
-        text = if (isEn) "Equal-Power Curve Preview" else "등전력 페이드 곡선 미리보기",
+        text =
+          if (isEn) "${activeCurve.labelEn} Curve Preview"
+          else "${activeCurve.labelKo} 곡선 미리보기",
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.SemiBold,
         color = TextPrimary,
@@ -608,8 +801,8 @@ private fun CrossfadeCurveCard(
       for (i in 0..steps) {
         val t = i.toFloat() / steps.toFloat()
         val x = w * t
-        val outY = h * (1f - CrossfadeMath.outgoingGain(t))
-        val inY = h * (1f - CrossfadeMath.incomingGain(t))
+        val outY = h * (1f - CrossfadeMath.outgoingGain(t, activeCurve))
+        val inY = h * (1f - CrossfadeMath.incomingGain(t, activeCurve))
         if (i == 0) {
           outPath.moveTo(x, outY)
           inPath.moveTo(x, inY)
@@ -631,8 +824,8 @@ private fun CrossfadeCurveCard(
         style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
       )
 
-      // Equal-power intersection point (-3 dB at t = 0.5)
-      val crossY = h * (1f - CrossfadeMath.outgoingGain(0.5f))
+      // Midpoint intersection dot
+      val crossY = h * (1f - CrossfadeMath.outgoingGain(0.5f, activeCurve))
       drawCircle(
         color = Color.White.copy(alpha = alphaScale),
         radius = 4.dp.toPx(),

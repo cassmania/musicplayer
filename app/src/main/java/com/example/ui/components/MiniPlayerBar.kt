@@ -1,9 +1,13 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Favorite
@@ -46,7 +51,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -54,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.model.LanguageMode
 import com.example.model.RepeatMode
 import com.example.playback.CrossfadeStatus
@@ -95,30 +103,64 @@ fun MiniPlayerBar(
 
   var previewRatio by remember { mutableStateOf<Float?>(null) }
   var cumulativeSwipePx by remember { mutableFloatStateOf(0f) }
+  val swipeVisualOffset by
+    animateFloatAsState(
+      targetValue = (cumulativeSwipePx * 0.35f).coerceIn(-42f, 42f),
+      animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+      label = "mini_player_swipe_offset",
+    )
   val displayedPosMs = previewRatio?.let { (it * duration).toLong() } ?: playback.positionMs
 
   Column(
     modifier =
       modifier
         .fillMaxWidth()
+        .widthIn(max = 720.dp)
+        .background(
+          Brush.verticalGradient(
+            listOf(
+              skin.accent.copy(alpha = 0.08f),
+              Color.Transparent,
+            ),
+          ),
+        )
         .navigationBarsPadding()
-        .padding(bottom = 4.dp),
+        .padding(bottom = 6.dp),
   ) {
-    PlaybackProgressSlider(
-      positionMs = playback.positionMs,
-      durationMs = duration,
-      accentColor = skin.accent,
-      compact = true,
-      bufferedPositionMs = playback.bufferedPositionMs,
-      isEn = isEn,
-      onPreviewRatioChange = { previewRatio = it },
-      onSeek = onSeek,
+    Row(
       modifier =
         Modifier
           .fillMaxWidth()
-          .padding(horizontal = 14.dp)
-          .testTag("sheet_progress_indicator"),
-    )
+          .padding(horizontal = 14.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Text(
+        text = formatDuration(displayedPosMs),
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFeatureSettings = "tnum"),
+        color = if (previewRatio != null) Color.White else skin.accent,
+        fontWeight = if (previewRatio != null) FontWeight.Bold else FontWeight.SemiBold,
+      )
+      PlaybackProgressSlider(
+        positionMs = playback.positionMs,
+        durationMs = duration,
+        accentColor = skin.accent,
+        compact = true,
+        bufferedPositionMs = playback.bufferedPositionMs,
+        isEn = isEn,
+        onPreviewRatioChange = { previewRatio = it },
+        onSeek = onSeek,
+        modifier =
+          Modifier
+            .weight(1f)
+            .testTag("sheet_progress_indicator"),
+      )
+      Text(
+        text = formatDuration(duration),
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFeatureSettings = "tnum"),
+        color = TextSecondary,
+      )
+    }
 
     // Track info strip (tap to expand full player, swipe left/right to skip tracks)
     Row(
@@ -155,7 +197,10 @@ fun MiniPlayerBar(
         targetState = track?.id ?: "empty",
         transitionSpec = { fadeIn() togetherWith fadeOut() },
         label = "mini_player_track_transition",
-        modifier = Modifier.weight(1f),
+        modifier =
+          Modifier
+            .weight(1f)
+            .graphicsLayer { translationX = swipeVisualOffset },
       ) { _ ->
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -188,7 +233,7 @@ fun MiniPlayerBar(
                     if (isEn) "Crossfading → ${crossfadeStatus.toTitle}"
                     else "크로스페이드 → ${crossfadeStatus.toTitle}"
                   track != null -> "${track.artist} · ${track.album}"
-                  else -> if (isEn) "Tap any song in library" else "라이브러리에서 곡을 선택해 재생"
+                  else -> if (isEn) "Scan a folder or tap a song" else "폴더 스캔 또는 곡을 선택해 재생"
                 }
               Text(
                 text = subtitleText,
@@ -201,14 +246,6 @@ fun MiniPlayerBar(
           }
         }
       }
-
-      Text(
-        text = "${formatDuration(displayedPosMs)} / ${formatDuration(duration)}",
-        style = MaterialTheme.typography.labelSmall,
-        color = if (previewRatio != null) Color.White else skin.accent,
-        fontWeight = if (previewRatio != null) FontWeight.Bold else FontWeight.Medium,
-        modifier = Modifier.padding(horizontal = 4.dp),
-      )
 
       if (track != null) {
         IconButton(
@@ -287,7 +324,12 @@ fun MiniPlayerBar(
         ) {
           Icon(
             imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            contentDescription = if (playback.isPlaying) "일시 정지" else "재생",
+            contentDescription =
+              if (playback.isPlaying) {
+                if (isEn) "Pause" else "일시 정지"
+              } else {
+                if (isEn) "Play" else "재생"
+              },
           )
         }
       }

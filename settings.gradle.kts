@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "MacAmp"
+rootProject.name = "HeraMusicPlayer"
 
 include(":app")

@@ -63,6 +63,12 @@ enum class ReverbPreset(val index: Int, val labelKo: String, val labelEn: String
   PLATE(6, "접시", "Plate"),
 }
 
+enum class VisualizerDisplayMode(val labelKo: String, val labelEn: String) {
+  SPECTRUM("스펙트럼", "Spectrum"),
+  WAVEFORM("파형", "Waveform"),
+  DUAL("듀얼", "Dual"),
+}
+
 data class TrackItem(
   val id: String,
   val title: String,
@@ -371,13 +377,13 @@ data class RustCoreMeta(
 
 @Serializable
 data class ObsidianManifest(
-  val id: String = "macamp-rust-player",
-  val name: String = "MacAmp",
+  val id: String = "hera-music-player",
+  val name: String = "Hera Music Player",
   val version: String = "1.2.0",
   val minAppVersion: String = "1.0.0",
   val bundleVersion: String = "2026.11.2",
   val description: String = "",
-  val author: String = "MacAmp Audio Lab",
+  val author: String = "Hera Audio Lab",
   val isDesktopOnly: Boolean = false,
   val rustCore: RustCoreMeta = RustCoreMeta(),
   val otaFeedUrl: String = "",
@@ -401,6 +407,41 @@ data class OtaBundlePayload(
   val eqPresets: List<EqPresetModel> = emptyList(),
 )
 
+enum class AudioFocusPolicy(
+  val labelKo: String,
+  val labelEn: String,
+  val descriptionKo: String,
+  val descriptionEn: String,
+) {
+  PAUSE_AND_DUCK(
+    labelKo = "일시정지 및 볼륨 낮춤 (표준)",
+    labelEn = "Pause & Duck (Standard)",
+    descriptionKo = "전화·타 앱 재생 시 정지, 알림·내비게이션 안내 중엔 볼륨만 부드럽게 낮춥니다",
+    descriptionEn = "Pauses for calls/other media and smoothly ducks volume during alerts or navigation",
+  ),
+  PAUSE_ON_ALL(
+    labelKo = "모든 포커스 손실 시 일시정지",
+    labelEn = "Pause on All Interrupts",
+    descriptionKo = "알림이나 안내 음성이 나올 때도 볼륨을 낮추지 않고 재생을 일시정지합니다",
+    descriptionEn = "Pauses playback even for duckable notifications so nothing talks over your music",
+  ),
+  CONCURRENT_MIX(
+    labelKo = "동시 재생 허용 (포커스 무시)",
+    labelEn = "Mix with Other Apps",
+    descriptionKo = "다른 오디오 앱과 동시에 재생하며 오디오 포커스를 독점하지 않습니다",
+    descriptionEn = "Plays alongside other apps without requesting exclusive audio focus",
+  ),
+}
+
+enum class CrossfadeCurve(
+  val labelKo: String,
+  val labelEn: String,
+) {
+  EQUAL_POWER("등전력 (-3dB)", "Equal-Power"),
+  LINEAR("선형 페이드", "Linear"),
+  S_CURVE("S-커브 (부드러움)", "S-Curve"),
+}
+
 data class PlayerSettings(
   val activeSkinId: String = "royal_blue",
   val glassBlurIntensity: GlassBlurIntensity = GlassBlurIntensity.FROSTED,
@@ -412,8 +453,11 @@ data class PlayerSettings(
   val bassBoost: Int = 650,
   val virtualizer: Int = 700,
   val concurrentPlayback: Boolean = false,
+  val audioFocusPolicy: AudioFocusPolicy = AudioFocusPolicy.PAUSE_AND_DUCK,
   val crossfadeEnabled: Boolean = false,
   val crossfadeDurationMs: Int = 4000,
+  val crossfadeCurve: CrossfadeCurve = CrossfadeCurve.EQUAL_POWER,
+  val crossfadeOnManualSkip: Boolean = true,
   val gaplessEnabled: Boolean = true,
   val pauseResumeFadeEnabled: Boolean = true,
   val pauseRampDurationMs: Int = 320,
@@ -422,6 +466,7 @@ data class PlayerSettings(
   val pauseOnDisconnect: Boolean = true,
   val notificationsEnabled: Boolean = true,
   val dockFloatingGlow: Boolean = true,
+  val visualizerMode: VisualizerDisplayMode = VisualizerDisplayMode.SPECTRUM,
   val language: LanguageMode = LanguageMode.KO,
   val librarySortOrder: SortOrder = SortOrder.TITLE,
   val librarySortAscending: Boolean = true,

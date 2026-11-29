@@ -109,4 +109,54 @@ class QueueManagerTest {
     assertEquals("E", restored.currentEntry?.track?.id)
     assertTrue(restored.upcomingEntries.map { it.track.id } == listOf("Z"))
   }
+
+  @Test
+  fun insertAt_restoresRemovedEntryAtOriginalPositionAndPreservesCurrentTrackIndex() {
+    val initial = QueueManager.createQueue(listOf(track("A"), track("B"), track("C"), track("D")), startIndex = 1)
+    val removedEntry = initial.entries[2] // C
+    val afterRemove = QueueManager.removeItem(initial.entries, initial.currentIndex, removeIndex = 2)
+    assertEquals(listOf("A", "B", "D"), afterRemove.tracks.map { it.id })
+    assertEquals(1, afterRemove.currentIndex)
+
+    val restoredUpcoming = QueueManager.insertAt(afterRemove.entries, afterRemove.currentIndex, removedEntry, targetIndex = 2)
+    assertEquals(listOf("A", "B", "C", "D"), restoredUpcoming.tracks.map { it.id })
+    assertEquals(1, restoredUpcoming.currentIndex)
+    assertEquals("B", restoredUpcoming.currentEntry?.track?.id)
+
+    // Removing before current shifts currentIndex left; restoring shifts it right again
+    val pastRemoved = restoredUpcoming.entries[0] // A
+    val afterPastRemove = QueueManager.removeItem(restoredUpcoming.entries, restoredUpcoming.currentIndex, removeIndex = 0)
+    assertEquals(0, afterPastRemove.currentIndex)
+    val restoredPast = QueueManager.insertAt(afterPastRemove.entries, afterPastRemove.currentIndex, pastRemoved, targetIndex = 0)
+    assertEquals(listOf("A", "B", "C", "D"), restoredPast.tracks.map { it.id })
+    assertEquals(1, restoredPast.currentIndex)
+    assertEquals("B", restoredPast.currentEntry?.track?.id)
+  }
+
+  @Test
+  fun moveTrackId_andReorderQueueEntriesToMatchIds_preserveCurrentPlayingTrackIndex() {
+    val ids = listOf("A", "B", "C", "D")
+    val reorderedIds = QueueManager.moveTrackId(ids, fromIndex = 3, toIndex = 1)
+    assertEquals(listOf("A", "D", "B", "C"), reorderedIds)
+
+    val initial = QueueManager.createQueue(listOf(track("A"), track("B"), track("C"), track("D")), startIndex = 1)
+    val synced = QueueManager.reorderQueueEntriesToMatchIds(initial.entries, initial.currentIndex, reorderedIds)
+    assertEquals(listOf("A", "D", "B", "C"), synced.tracks.map { it.id })
+    assertEquals(2, synced.currentIndex)
+    assertEquals("B", synced.currentEntry?.track?.id)
+  }
+
+  @Test
+  fun removeTracksByIds_updatesQueueAndShiftsCurrentIndexCleanly() {
+    val initial = QueueManager.createQueue(listOf(track("A"), track("B"), track("C"), track("D")), startIndex = 2)
+    val afterDelete = QueueManager.removeTracksByIds(initial.entries, initial.currentIndex, setOf("A", "D"))
+    assertEquals(listOf("B", "C"), afterDelete.tracks.map { it.id })
+    assertEquals(1, afterDelete.currentIndex)
+    assertEquals("C", afterDelete.currentEntry?.track?.id)
+
+    val afterDeleteCurrent = QueueManager.removeTracksByIds(afterDelete.entries, afterDelete.currentIndex, setOf("C"))
+    assertEquals(listOf("B"), afterDeleteCurrent.tracks.map { it.id })
+    assertEquals(0, afterDeleteCurrent.currentIndex)
+    assertEquals("B", afterDeleteCurrent.currentEntry?.track?.id)
+  }
 }
