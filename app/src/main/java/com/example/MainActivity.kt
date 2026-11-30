@@ -621,7 +621,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onOpenManifestInspector = { navController.navigate(RouteOtaUpdates) },
                   onSendFeedback = {
                     val mailIntent =
-                      Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@heramusic.audio")).apply {
+                      Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@coupangmusic.audio")).apply {
                         putExtra(Intent.EXTRA_SUBJECT, "Coupang Music Player Feedback (v1.2.0)")
                       }
                     runCatching { context.startActivity(mailIntent) }
@@ -663,8 +663,18 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onBack = { navController.popBackStack() },
                   onGoHome = ::goHome,
                   onSaveFeedUrl = vm::setCustomOtaUrl,
-                  onCheckUpdates = { vm.checkOtaUpdates(silent = false) },
+                  onCheckUpdates = { urlOrRepo -> vm.saveAndCheckUpdates(urlOrRepo) },
                   onInstallBundle = vm::installPendingOtaBundle,
+                  onDownloadApkUpdate = { downloadUrl ->
+                    runCatching {
+                      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
+                    }.onFailure {
+                      vm.showMessage(
+                        if (state.settings.language == LanguageMode.EN) "Unable to open download link"
+                        else "다운로드 링크를 열 수 없습니다",
+                      )
+                    }
+                  },
                 )
               }
 
@@ -746,6 +756,65 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
     FaqDialog(
       onDismiss = { showFaqDialog = false },
       isEn = state.settings.language == LanguageMode.EN,
+    )
+  }
+
+  val pendingApk = state.otaStatus?.appReleaseUpdate
+  val promptKey = pendingApk?.let { it.tagName.ifBlank { it.latestVersion } }
+  if (
+    pendingApk != null &&
+      pendingApk.hasAppUpdate &&
+      !promptKey.isNullOrBlank() &&
+      state.dismissedApkUpdateTag != promptKey
+  ) {
+    val isEn = state.settings.language == LanguageMode.EN
+    val targetUrl = pendingApk.apkDownloadUrl ?: pendingApk.releasePageUrl
+    androidx.compose.material3.AlertDialog(
+      onDismissRequest = { vm.dismissApkUpdatePrompt(promptKey) },
+      title = {
+        androidx.compose.material3.Text(
+          text =
+            if (isEn) "New Update Available (v${pendingApk.latestVersion})"
+            else "새 버전 APK 업데이트 가능 (v${pendingApk.latestVersion})",
+        )
+      },
+      text = {
+        val body =
+          buildString {
+            append(
+              if (isEn) "Installed: v${pendingApk.currentAppVersion} → Latest: v${pendingApk.latestVersion}"
+              else "현재 버전: v${pendingApk.currentAppVersion} → 최신 버전: v${pendingApk.latestVersion}",
+            )
+            if (pendingApk.releaseNotes.isNotBlank()) {
+              append("\n\n")
+              append(pendingApk.releaseNotes.take(320))
+            }
+          }
+        androidx.compose.material3.Text(text = body)
+      },
+      confirmButton = {
+        androidx.compose.material3.Button(
+          onClick = {
+            vm.dismissApkUpdatePrompt(promptKey)
+            if (targetUrl.isNotBlank()) {
+              runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+              }
+            }
+          },
+        ) {
+          androidx.compose.material3.Text(
+            if (isEn) "Download APK" else "지금 업데이트",
+          )
+        }
+      },
+      dismissButton = {
+        androidx.compose.material3.TextButton(
+          onClick = { vm.dismissApkUpdatePrompt(promptKey) },
+        ) {
+          androidx.compose.material3.Text(if (isEn) "Later" else "나중에")
+        }
+      },
     )
   }
 }

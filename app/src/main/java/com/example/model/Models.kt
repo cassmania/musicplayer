@@ -383,7 +383,7 @@ data class ObsidianManifest(
   val minAppVersion: String = "1.0.0",
   val bundleVersion: String = "2026.11.2",
   val description: String = "",
-  val author: String = "Hera Audio Lab",
+  val author: String = "Produced By 김기범",
   val isDesktopOnly: Boolean = false,
   val rustCore: RustCoreMeta = RustCoreMeta(),
   val otaFeedUrl: String = "",

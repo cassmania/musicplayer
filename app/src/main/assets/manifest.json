@@ -5,7 +5,7 @@
   "minAppVersion": "1.0.0",
   "bundleVersion": "2026.11.2",
   "description": "Coupang Music Player — squircle mobile audio player with Rust DSP core and Obsidian-style OTA theme & EQ preset bundles.",
-  "author": "Hera Audio Lab",
+  "author": "Produced By 김기범",
   "isDesktopOnly": false,
   "rustCore": {
     "crate": "sonata_core",

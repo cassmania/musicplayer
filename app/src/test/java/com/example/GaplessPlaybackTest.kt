@@ -9,56 +9,55 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
 class GaplessPlaybackTest {
   @Test
-  fun clippingWindowTrimsPaddingOnlyWhenGaplessEnabledForLongTracks() {
-    val clipped = GaplessPlaybackEngine.computeClippingWindow(180_000L, gaplessEnabled = true)
-    assertTrue(clipped.isClipped)
-    assertEquals(GaplessPlaybackEngine.LEAD_PADDING_CLIP_MS, clipped.startMs)
-    assertEquals(180_000L - GaplessPlaybackEngine.TAIL_PADDING_CLIP_MS, clipped.endMs)
+  fun clippingWindowPreservesAllLosslessAndAlbumFrames() {
+    val window = GaplessPlaybackEngine.computeClippingWindow(180_000L, gaplessEnabled = true)
+    assertFalse(window.isClipped)
+    assertEquals(0L, window.startMs)
+    assertEquals(C.TIME_END_OF_SOURCE, window.endMs)
 
-    val unclippedDisabled = GaplessPlaybackEngine.computeClippingWindow(180_000L, gaplessEnabled = false)
-    assertFalse(unclippedDisabled.isClipped)
-    assertEquals(0L, unclippedDisabled.startMs)
-    assertEquals(C.TIME_END_OF_SOURCE, unclippedDisabled.endMs)
-
-    val unclippedShort = GaplessPlaybackEngine.computeClippingWindow(3_500L, gaplessEnabled = true)
-    assertFalse(unclippedShort.isClipped)
+    val disabled = GaplessPlaybackEngine.computeClippingWindow(180_000L, gaplessEnabled = false)
+    assertFalse(disabled.isClipped)
+    assertEquals(0L, disabled.startMs)
+    assertEquals(C.TIME_END_OF_SOURCE, disabled.endMs)
   }
 
   @Test
-  fun applyClippingToMediaItemConfiguresAndClearsExoPlayerClipping() {
+  fun applyClippingToMediaItemPreservesNativeUnclippedItem() {
     val base =
       MediaItem.Builder()
         .setMediaId("track_1")
-        .setUri("file:///sample.mp3")
         .setMediaMetadata(MediaMetadata.Builder().setTitle("Midnight Pulse").build())
         .build()
 
-    val clipped = GaplessPlaybackEngine.applyClippingToMediaItem(base, durationMs = 15_000L, gaplessEnabled = true)
-    assertEquals("track_1", clipped.mediaId)
-    assertEquals("Midnight Pulse", clipped.mediaMetadata.title?.toString())
-    assertEquals(GaplessPlaybackEngine.LEAD_PADDING_CLIP_MS, clipped.clippingConfiguration.startPositionMs)
-    assertEquals(15_000L - GaplessPlaybackEngine.TAIL_PADDING_CLIP_MS, clipped.clippingConfiguration.endPositionMs)
+    val item = GaplessPlaybackEngine.applyClippingToMediaItem(base, durationMs = 15_000L, gaplessEnabled = true)
+    assertEquals("track_1", item.mediaId)
+    assertEquals("Midnight Pulse", item.mediaMetadata.title?.toString())
+    assertEquals(MediaItem.ClippingConfiguration.UNSET, item.clippingConfiguration)
 
-    val restored = GaplessPlaybackEngine.applyClippingToMediaItem(clipped, durationMs = 15_000L, gaplessEnabled = false)
-    assertEquals(MediaItem.ClippingConfiguration.UNSET, restored.clippingConfiguration)
+    val legacyClipped =
+      base.buildUpon()
+        .setClippingConfiguration(
+          MediaItem.ClippingConfiguration.Builder()
+            .setStartPositionMs(18L)
+            .setEndPositionMs(14_958L)
+            .build(),
+        )
+        .build()
+    val cleared = GaplessPlaybackEngine.applyClippingToMediaItem(legacyClipped, durationMs = 15_000L, gaplessEnabled = true)
+    assertEquals(MediaItem.ClippingConfiguration.UNSET, cleared.clippingConfiguration)
   }
 
   @Test
-  fun transitionModeAndFadeDurationSelectCorrectExoPlayerStrategy() {
+  fun transitionModeAndFadeDurationSelectTrueGaplessOrCrossfade() {
     assertEquals(
       TransitionMode.NONE,
       GaplessPlaybackEngine.resolveTransitionMode(crossfadeEnabled = false, gaplessEnabled = false),
     )
     assertEquals(
-      TransitionMode.GAPLESS_CLIP_AND_MICRO_XFADE,
+      TransitionMode.TRUE_GAPLESS,
       GaplessPlaybackEngine.resolveTransitionMode(crossfadeEnabled = false, gaplessEnabled = true),
     )
     assertEquals(
@@ -66,8 +65,9 @@ class GaplessPlaybackTest {
       GaplessPlaybackEngine.resolveTransitionMode(crossfadeEnabled = true, gaplessEnabled = true),
     )
 
+    // True gapless does NOT smear album tracks with a 300ms crossfade overlap
     assertEquals(
-      GaplessPlaybackEngine.GAPLESS_MICRO_FADE_MS,
+      0L,
       GaplessPlaybackEngine.computeTransitionFadeMs(
         crossfadeEnabled = false,
         crossfadeDurationSec = 6,
@@ -96,26 +96,26 @@ class GaplessPlaybackTest {
   }
 
   @Test
-  fun shouldTriggerTransitionTriggersMicroFadeInGaplessWindow() {
-    assertTrue(
+  fun shouldTriggerTransitionOnlyFiresWhenFullCrossfadeEnabled() {
+    assertFalse(
       GaplessPlaybackEngine.shouldTriggerTransition(
         isPlaying = true,
         crossfadeEnabled = false,
         gaplessEnabled = true,
         positionMs = 14_780L,
         durationMs = 15_000L,
-        effectiveFadeMs = GaplessPlaybackEngine.GAPLESS_MICRO_FADE_MS,
+        effectiveFadeMs = 300L,
         hasNextTrack = true,
       ),
     )
-    assertFalse(
+    assertTrue(
       GaplessPlaybackEngine.shouldTriggerTransition(
         isPlaying = true,
-        crossfadeEnabled = false,
-        gaplessEnabled = false,
-        positionMs = 14_780L,
-        durationMs = 15_000L,
-        effectiveFadeMs = GaplessPlaybackEngine.GAPLESS_MICRO_FADE_MS,
+        crossfadeEnabled = true,
+        gaplessEnabled = true,
+        positionMs = 26_000L,
+        durationMs = 30_000L,
+        effectiveFadeMs = 5_000L,
         hasNextTrack = true,
       ),
     )

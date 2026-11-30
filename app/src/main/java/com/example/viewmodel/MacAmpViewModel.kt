@@ -163,6 +163,7 @@ data class MacAmpUiState(
   val isMultiSelectMode: Boolean = false,
   val otaStatus: OtaCheckResult? = null,
   val isCheckingOta: Boolean = false,
+  val dismissedApkUpdateTag: String? = null,
   val isScanning: Boolean = false,
   val snackbarMessage: String? = null,
   val lyricsState: LyricsState = LyricsState.Idle,
@@ -241,6 +242,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     val isCheckingOta: Boolean = false,
     val isScanning: Boolean = false,
     val snackbarMessage: String? = null,
+    val dismissedApkUpdateTag: String? = null,
   )
 
   private val libraryCombined =
@@ -372,6 +374,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         isMultiSelectMode = nav.isMultiSelectMode,
         otaStatus = aux.ota,
         isCheckingOta = aux.flags.isCheckingOta,
+        dismissedApkUpdateTag = aux.flags.dismissedApkUpdateTag,
         isScanning = aux.flags.isScanning,
         snackbarMessage = aux.flags.snackbarMessage,
         lyricsState = aux.lyricsAndAi.first,
@@ -1748,8 +1751,8 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     val isEn = uiState.value.settings.language == LanguageMode.EN
     showMessage(
       if (v) {
-        if (isEn) "Gapless playback enabled (ExoPlayer clipping & micro-crossfade)"
-        else "갭리스 재생 활성화 (ExoPlayer 클리핑 · 심리스 전환)"
+        if (isEn) "True gapless playback enabled (sample-accurate Media3 pipeline)"
+        else "트루 갭리스 재생 활성화 (Media3 무손실 무간격 전환)"
       } else {
         if (isEn) "Gapless playback disabled" else "갭리스 재생 비활성화"
       },
@@ -1801,22 +1804,67 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   fun setLanguage(lang: LanguageMode) = viewModelScope.launch { settingsStore.setLanguage(lang) }
   fun setCustomOtaUrl(url: String) = viewModelScope.launch { settingsStore.setCustomOtaFeedUrl(url) }
 
+  fun dismissApkUpdatePrompt(tagOrVersion: String) {
+    loadingFlagsFlow.update { it.copy(dismissedApkUpdateTag = tagOrVersion) }
+  }
+
+  fun saveAndCheckUpdates(urlOrRepo: String) {
+    val clean = urlOrRepo.trim()
+    val bundleVer = uiState.value.settings.installedBundleVersion
+    viewModelScope.launch {
+      settingsStore.setCustomOtaFeedUrl(clean)
+      checkOtaUpdatesInternal(
+        silent = false,
+        customUrl = clean,
+        bundleVer = bundleVer,
+      )
+    }
+  }
+
   fun checkOtaUpdates(
     silent: Boolean = false,
     customUrl: String = uiState.value.settings.customOtaFeedUrl,
     bundleVer: String = uiState.value.settings.installedBundleVersion,
   ) {
     viewModelScope.launch {
-      if (!silent) loadingFlagsFlow.update { it.copy(isCheckingOta = true) }
-      val result = otaManager.checkForUpdates(bundleVer, customUrl)
-      otaFlow.value = result
-      if (!silent) {
-        loadingFlagsFlow.update { it.copy(isCheckingOta = false) }
-        showMessage(
-          if (result.hasUpdate) "새 번들 ${result.availableBundle.bundleVersion} 업데이트 가능"
-          else "최신 번들(${bundleVer})을 사용 중입니다",
-        )
-      }
+      checkOtaUpdatesInternal(
+        silent = silent,
+        customUrl = customUrl,
+        bundleVer = bundleVer,
+      )
+    }
+  }
+
+  private suspend fun checkOtaUpdatesInternal(
+    silent: Boolean,
+    customUrl: String,
+    bundleVer: String,
+  ) {
+    if (!silent) loadingFlagsFlow.update { it.copy(isCheckingOta = true) }
+    val result = otaManager.checkForUpdates(bundleVer, customUrl)
+    otaFlow.value = result
+    if (!silent) {
+      loadingFlagsFlow.update { it.copy(isCheckingOta = false) }
+      val apkUpdate = result.appReleaseUpdate
+      val isEn = uiState.value.settings.language == LanguageMode.EN
+      val msg =
+        when {
+          apkUpdate != null && apkUpdate.errorMessage != null ->
+            apkUpdate.errorMessage
+          apkUpdate?.hasAppUpdate == true ->
+            if (isEn) "New GitHub APK v${apkUpdate.latestVersion} available!"
+            else "GitHub 새 버전 APK (v${apkUpdate.latestVersion}) 업데이트 가능!"
+          result.hasBundleUpdate ->
+            if (isEn) "New bundle ${result.availableBundle.bundleVersion} available"
+            else "새 스킨·EQ 번들 ${result.availableBundle.bundleVersion} 업데이트 가능"
+          apkUpdate != null && apkUpdate.sourceKind != com.example.ota.GitHubSourceKind.UNCONFIGURED ->
+            if (isEn) "App v${apkUpdate.currentAppVersion} is up to date"
+            else "앱(v${apkUpdate.currentAppVersion})과 번들이 최신 버전입니다"
+          else ->
+            if (isEn) "Bundle (${bundleVer}) is up to date"
+            else "최신 번들(${bundleVer})을 사용 중입니다"
+        }
+      showMessage(msg)
     }
   }
 

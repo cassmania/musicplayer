@@ -11,19 +11,24 @@ import androidx.media3.common.AuxEffectInfo
 import com.example.rust.RustAudioBridge
 import java.util.UUID
 import kotlin.math.ln
+import kotlin.math.pow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 object EqHeadroomMath {
-  fun computeHeadroomGain(bands10: FloatArray): Float {
+  fun computeHeadroomGain(bands10: FloatArray, bassStrength: Int = 0): Float {
     val maxBoostDb = bands10.maxOrNull()?.coerceAtLeast(0f) ?: 0f
-    return if (maxBoostDb > 3f) 1f / (1f + (maxBoostDb - 3f) * 0.045f) else 1f
+    val bassContourDb = (bassStrength.coerceIn(0, 1000) / 1000f) * 3.5f
+    val totalPeakDb = maxBoostDb + bassContourDb * 0.6f
+    if (totalPeakDb <= 0.5f) return 1f
+    val attenDb = ((totalPeakDb - 0.5f) * 0.72f).coerceIn(0f, 13.5f)
+    return 10f.pow(-attenDb / 20f).coerceIn(0.20f, 1f)
   }
 
-  fun computeHeadroomAttenuationDb(bands10: List<Float>): Float {
-    val gain = computeHeadroomGain(FloatArray(10) { idx -> bands10.getOrElse(idx) { 0f } })
+  fun computeHeadroomAttenuationDb(bands10: List<Float>, bassStrength: Int = 0): Float {
+    val gain = computeHeadroomGain(FloatArray(10) { idx -> bands10.getOrElse(idx) { 0f } }, bassStrength)
     return if (gain >= 0.999f) 0f else (20f * (ln(gain) / ln(10f)))
   }
 }
@@ -235,14 +240,15 @@ class AudioFxManager(
         }
       }
       bassBoost?.let { bb ->
-        bb.enabled = enabled && bassStrength > 0
-        if (bb.strengthSupported) {
+        // Disable un-attenuated hardware BassBoost when software PCM DSP is active to avoid FLAC clipping
+        bb.enabled = enabled && useHardwareEq && bassStrength > 0
+        if (bb.enabled && bb.strengthSupported) {
           bb.setStrength(bassStrength.coerceIn(0, 1000).toShort())
         }
       }
       virtualizer?.let { virt ->
-        virt.enabled = enabled && virtualizerStrength > 0
-        if (virt.strengthSupported) {
+        virt.enabled = enabled && useHardwareEq && virtualizerStrength > 0
+        if (virt.enabled && virt.strengthSupported) {
           virt.setStrength(virtualizerStrength.coerceIn(0, 1000).toShort())
         }
       }
@@ -272,7 +278,7 @@ class AudioFxManager(
       AudioFxTelemetry.updateAppliedEq(
         enabled = enabled,
         bands10 = bands10,
-        softwareVirtualizerActive = !hasHardwareVirtualizer && virtualizerStrength > 0,
+        softwareVirtualizerActive = virtualizerStrength > 0,
         softwareReverbActive = !hasHardwareReverb && reverbIndex > 0,
       )
     }

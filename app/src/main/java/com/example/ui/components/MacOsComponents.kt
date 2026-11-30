@@ -135,7 +135,11 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import com.example.lyrics.LrcParser
 import com.example.model.LanguageMode
 import com.example.model.LyricLine
@@ -143,6 +147,12 @@ import com.example.model.LyricsState
 import com.example.model.RepeatMode
 import com.example.playback.CrossfadeStatus
 import com.example.viewmodel.PlaybackUiState
+import com.example.ui.theme.CoupangBlue
+import com.example.ui.theme.CoupangBrownLight
+import com.example.ui.theme.CoupangGreen
+import com.example.ui.theme.CoupangLogoColors
+import com.example.ui.theme.CoupangRed
+import com.example.ui.theme.CoupangYellow
 import com.example.ui.theme.LocalMacAmpSkin
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -203,21 +213,78 @@ fun MacOsAmbientBackdrop(
         radius = size.maxDimension * 0.50f,
         center = bottomOrbCenter,
       )
+      if (skin.accent == CoupangRed) {
+        val midOrbCenter = Offset(x = size.width * 0.88f, y = size.height * 0.22f)
+        drawCircle(
+          brush =
+            Brush.radialGradient(
+              colors = listOf(
+                CoupangBlue.copy(alpha = (skin.backdropGlowAlpha * 0.38f).coerceAtMost(0.18f)),
+                Color.Transparent,
+              ),
+              center = midOrbCenter,
+              radius = size.maxDimension * 0.34f,
+            ),
+          radius = size.maxDimension * 0.34f,
+          center = midOrbCenter,
+        )
+        val warmOrbCenter = Offset(x = size.width * 0.20f, y = size.height * 0.76f)
+        drawCircle(
+          brush =
+            Brush.radialGradient(
+              colors = listOf(
+                CoupangYellow.copy(alpha = (skin.backdropGlowAlpha * 0.30f).coerceAtMost(0.14f)),
+                Color.Transparent,
+              ),
+              center = warmOrbCenter,
+              radius = size.maxDimension * 0.32f,
+            ),
+          radius = size.maxDimension * 0.32f,
+          center = warmOrbCenter,
+        )
+      }
     }
     content()
   }
 }
 
 @Composable
+fun CoupangProducedByText(
+  modifier: Modifier = Modifier,
+  fontSize: TextUnit = 11.sp,
+  letterSpacing: TextUnit = 0.5.sp,
+  textAlign: TextAlign = TextAlign.Start,
+) {
+  // Mirrors the 5 Coupang logo color blocks left-to-right: cou(Brown) p(Red) a(Yellow) n(Green) g(Blue)
+  val annotated =
+    buildAnnotatedString {
+      withStyle(SpanStyle(color = CoupangBrownLight, fontWeight = FontWeight.Bold)) { append("Produced ") }
+      withStyle(SpanStyle(color = CoupangRed, fontWeight = FontWeight.Bold)) { append("By ") }
+      withStyle(SpanStyle(color = CoupangYellow, fontWeight = FontWeight.ExtraBold)) { append("김") }
+      withStyle(SpanStyle(color = CoupangGreen, fontWeight = FontWeight.ExtraBold)) { append("기") }
+      withStyle(SpanStyle(color = CoupangBlue, fontWeight = FontWeight.ExtraBold)) { append("범") }
+    }
+  Text(
+    text = annotated,
+    fontSize = fontSize,
+    letterSpacing = letterSpacing,
+    textAlign = textAlign,
+    maxLines = 1,
+    overflow = TextOverflow.Ellipsis,
+    modifier = modifier,
+  )
+}
+
+@Composable
 fun MacTrafficLights(modifier: Modifier = Modifier) {
   Row(
     modifier = modifier,
-    horizontalArrangement = Arrangement.spacedBy(5.dp),
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Box(Modifier.size(8.dp).clip(CircleShape).background(TrafficRed))
-    Box(Modifier.size(8.dp).clip(CircleShape).background(TrafficYellow))
-    Box(Modifier.size(8.dp).clip(CircleShape).background(TrafficGreen))
+    CoupangLogoColors.forEach { dotColor ->
+      Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+    }
   }
 }
 
@@ -268,9 +335,21 @@ fun MacOsTopBar(
   isEn: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
-  val primaryBrandTitle = if (isEn) "Coupang Music Player" else "쿠팡 뮤직 플레이어"
-  val secondaryBrandSubtitle =
-    if (isEn) "쿠팡 뮤직 플레이어 · RUST AUDIO" else "COUPANG MUSIC PLAYER · RUST AUDIO"
+  val brandTitleStyled =
+    buildAnnotatedString {
+      if (isEn) {
+        withStyle(SpanStyle(color = CoupangBrownLight)) { append("Cou") }
+        withStyle(SpanStyle(color = CoupangRed)) { append("p") }
+        withStyle(SpanStyle(color = CoupangYellow)) { append("a") }
+        withStyle(SpanStyle(color = CoupangGreen)) { append("n") }
+        withStyle(SpanStyle(color = CoupangBlue)) { append("g ") }
+        withStyle(SpanStyle(color = TextPrimary)) { append("Music Player") }
+      } else {
+        withStyle(SpanStyle(color = CoupangRed)) { append("쿠") }
+        withStyle(SpanStyle(color = CoupangYellow)) { append("팡 ") }
+        withStyle(SpanStyle(color = TextPrimary)) { append("뮤직 플레이어") }
+      }
+    }
 
   BoxWithConstraints(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
     val showExpandedUtilityIcons = maxWidth >= 520.dp
@@ -295,9 +374,9 @@ fun MacOsTopBar(
           contentScale = ContentScale.Crop,
           modifier =
             Modifier
-              .size(34.dp)
+              .size(36.dp)
               .clip(RoundedCornerShape(10.dp))
-              .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
+              .border(1.4.dp, Brush.sweepGradient(CoupangLogoColors), RoundedCornerShape(10.dp)),
         )
         Column(modifier = Modifier.weight(1f)) {
           Row(
@@ -305,23 +384,19 @@ fun MacOsTopBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             Text(
-              text = primaryBrandTitle,
+              text = brandTitleStyled,
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
-              color = TextPrimary,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f, fill = false),
             )
             MacTrafficLights()
           }
-          Text(
-            text = secondaryBrandSubtitle,
-            style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
-            letterSpacing = 0.6.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+          CoupangProducedByText(
+            fontSize = 11.sp,
+            letterSpacing = 0.5.sp,
+            modifier = Modifier.testTag("top_produced_by_credit"),
           )
         }
       }
@@ -676,16 +751,17 @@ fun PersistentPlayerBottomSheetContent(
                       horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                       if (playback.isPlaying) MiniSpectrumBars(color = skin.accent)
-                      Text(
-                        text =
-                          if (track != null) "${track.artist} · ${track.album}"
-                          else if (isEn) "Coupang Music Player · Studio"
-                          else "쿠팡 뮤직 플레이어 · 스튜디오",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                      )
+                      if (track != null) {
+                        Text(
+                          text = "${track.artist} · ${track.album}",
+                          style = MaterialTheme.typography.bodyLarge,
+                          color = TextSecondary,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                      } else {
+                        CoupangProducedByText(fontSize = 13.sp, letterSpacing = 0.6.sp)
+                      }
                     }
                   }
                   if (track != null) {

@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.LanguageMode
 import com.example.model.LyricsState
@@ -320,16 +321,17 @@ fun NowPlayingScreen(
           Spacer(Modifier.height(4.dp))
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (pb.isPlaying) MiniSpectrumBars(color = skin.accent)
-            Text(
-              text =
-                if (track != null) "${track.artist} · ${track.album}"
-                else if (isEn) "Coupang Music Player · Studio"
-                else "쿠팡 뮤직 플레이어 · 스튜디오",
-              style = MaterialTheme.typography.bodyLarge,
-              color = TextSecondary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
+            if (track != null) {
+              Text(
+                text = "${track.artist} · ${track.album}",
+                style = MaterialTheme.typography.bodyLarge,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            } else {
+              com.example.ui.components.CoupangProducedByText(fontSize = 14.sp, letterSpacing = 0.6.sp)
+            }
           }
         }
         if (track != null) {

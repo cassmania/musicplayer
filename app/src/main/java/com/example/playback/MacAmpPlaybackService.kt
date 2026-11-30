@@ -19,12 +19,16 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.example.data.SettingsStore
@@ -221,6 +225,12 @@ class MacAmpPlaybackService : MediaSessionService() {
         },
       )
     val fxManager = AudioFxManager(isTelemetryActive = initialTelemetryActive)
+    val audioSinkBufferProvider =
+      DefaultAudioTrackBufferSizeProvider.Builder()
+        .setMinPcmBufferDurationUs(350_000)
+        .setMaxPcmBufferDurationUs(1_000_000)
+        .setPcmBufferMultiplicationFactor(4)
+        .build()
     val renderersFactory =
       object : DefaultRenderersFactory(this) {
         override fun buildAudioSink(
@@ -229,21 +239,39 @@ class MacAmpPlaybackService : MediaSessionService() {
           enableAudioTrackPlaybackParams: Boolean,
         ): AudioSink {
           return DefaultAudioSink.Builder(context)
-            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableFloatOutput(true)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+            .setAudioTrackBufferSizeProvider(audioSinkBufferProvider)
             .setAudioProcessors(arrayOf(eqProcessor))
             .build()
         }
       }
 
+    val extractorsFactory =
+      DefaultExtractorsFactory()
+        .setConstantBitrateSeekingEnabled(true)
+    val loadControl =
+      DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+          15_000,
+          50_000,
+          1_500,
+          3_000,
+        )
+        .build()
+
     lateinit var deck: PlaybackDeck
     val exoPlayer =
       ExoPlayer.Builder(this, renderersFactory)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(this, extractorsFactory))
+        .setLoadControl(loadControl)
         // Media3AudioFocusCoordinator manages one shared AudioFocusRequest across both decks
         .setAudioAttributes(audioAttributes, false)
         .setHandleAudioBecomingNoisy(false)
         .build()
         .apply {
+          pauseAtEndOfMediaItems = false
+          skipSilenceEnabled = false
           addAnalyticsListener(
             object : AnalyticsListener {
               override fun onAudioInputFormatChanged(
@@ -757,8 +785,11 @@ class MacAmpPlaybackService : MediaSessionService() {
 
         deckA.player.setAudioAttributes(audioAttributes, false)
         deckB.player.setAudioAttributes(audioAttributes, false)
-        deckA.player.skipSilenceEnabled = settings.gaplessEnabled
-        deckB.player.skipSilenceEnabled = settings.gaplessEnabled
+        // Keep skipSilenceEnabled false so quiet FLAC passages and true gapless seams remain intact
+        deckA.player.skipSilenceEnabled = false
+        deckB.player.skipSilenceEnabled = false
+        deckA.player.pauseAtEndOfMediaItems = false
+        deckB.player.pauseAtEndOfMediaItems = false
 
         if (!settings.pauseResumeFadeEnabled && isGainRamping) {
           val wasRampingDown = activeRampPhase == GainRampPhase.RAMPING_DOWN
@@ -955,7 +986,8 @@ class MacAmpPlaybackService : MediaSessionService() {
     if (nextIndex !in 0 until count) return
     val items = (0 until count).map { active.player.getMediaItemAt(it) }
     standby.player.setAudioAttributes(audioAttributes, false)
-    standby.player.skipSilenceEnabled = gaplessEnabled
+    standby.player.skipSilenceEnabled = false
+    standby.player.pauseAtEndOfMediaItems = false
     standby.player.playWhenReady = false
     standby.player.repeatMode = active.player.repeatMode
     standby.player.shuffleModeEnabled = active.player.shuffleModeEnabled
@@ -993,7 +1025,8 @@ class MacAmpPlaybackService : MediaSessionService() {
     // Keep handleAudioFocus = false on both ExoPlayers; Media3AudioFocusCoordinator owns unified focus
     outgoing.player.setAudioAttributes(audioAttributes, false)
     incoming.player.setAudioAttributes(audioAttributes, false)
-    incoming.player.skipSilenceEnabled = latestSettings.gaplessEnabled
+    incoming.player.skipSilenceEnabled = false
+    incoming.player.pauseAtEndOfMediaItems = false
 
     outgoingDeckLogicalGain = 1f
     activeDeckLogicalGain = 0f
@@ -1098,8 +1131,9 @@ class MacAmpPlaybackService : MediaSessionService() {
     deck.eqProcessor.updateEq(
       enabled = settings.eqEnabled,
       bands10 = settings.customBands10,
-      virtualizerStrength = if (deck.fxManager.hasHardwareVirtualizer) 0 else settings.virtualizer,
+      virtualizerStrength = settings.virtualizer,
       reverbIndex = if (deck.fxManager.hasHardwareReverb) 0 else settings.reverbIndex,
+      bassStrength = settings.bassBoost,
     )
     if (auxEffectInfo.effectId != AuxEffectInfo.NO_AUX_EFFECT_ID) {
       deck.player.setAuxEffectInfo(auxEffectInfo)

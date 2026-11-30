@@ -148,12 +148,23 @@ fun SettingsScreen(
         )
       }
       // 업그레이드
-      item { SectionLabel(if (isEn) "Upgrade & OTA" else "업그레이드") }
+      item { SectionLabel(if (isEn) "Upgrade & GitHub" else "업그레이드 · GitHub") }
       item {
+        val apkUpdate = state.otaStatus?.appReleaseUpdate
+        val updateSubtitle =
+          when {
+            apkUpdate?.hasAppUpdate == true ->
+              if (isEn) "App v${com.example.BuildConfig.VERSION_NAME} → GitHub v${apkUpdate.latestVersion} ready"
+              else "앱 v${com.example.BuildConfig.VERSION_NAME} → GitHub v${apkUpdate.latestVersion} 업데이트 가능"
+            s.customOtaFeedUrl.isNotBlank() ->
+              "App v${com.example.BuildConfig.VERSION_NAME} · GitHub 연동됨"
+            else ->
+              "App v${com.example.BuildConfig.VERSION_NAME} · Bundle v${s.installedBundleVersion}"
+          }
         SettingsActionRow(
           icon = Icons.Rounded.RocketLaunch,
-          title = if (isEn) "Version Update" else "버전 업데이트",
-          subtitle = "Obsidian OTA · v${s.installedBundleVersion}",
+          title = if (isEn) "GitHub APK & OTA Update" else "GitHub 버전 업데이트",
+          subtitle = updateSubtitle,
           badgeCount = if (hasUpdate) 1 else 0,
           onClick = onOpenUpdates,
           modifier = Modifier.testTag("settings_version_update"),
@@ -519,14 +530,14 @@ fun SettingsScreen(
         val gaplessSubtitle =
           when {
             s.gaplessEnabled && s.crossfadeEnabled ->
-              if (isEn) "Active · ExoPlayer clipping + ${s.crossfadeDurationMs}ms crossfade"
-              else "활성 · ExoPlayer 클리핑 및 ${s.crossfadeDurationMs}ms 크로스페이드"
+              if (isEn) "Active · True Gapless + ${s.crossfadeDurationMs}ms crossfade"
+              else "활성 · 트루 갭리스 및 ${s.crossfadeDurationMs}ms 크로스페이드"
             s.gaplessEnabled ->
-              if (isEn) "Active · ExoPlayer silence clipping & 300ms seamless bridge"
-              else "활성 · ExoPlayer 무음 클리핑 및 300ms 심리스 전환"
+              if (isEn) "Active · Sample-accurate Media3 gapless album playback"
+              else "활성 · Media3 샘플 단위 무간격 앨범 연속 재생"
             else ->
-              if (isEn) "Off · Standard unclipped track boundaries"
-              else "끔 · 클리핑 없이 기본 트랙 간격으로 재생"
+              if (isEn) "Off · Standard track boundaries"
+              else "끔 · 기본 트랙 간격으로 재생"
           }
         SettingsToggleRow(
           icon = Icons.Rounded.AllInclusive,
@@ -553,8 +564,8 @@ fun SettingsScreen(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
               Text(
                 text =
-                  if (isEn) "ExoPlayer Clipping + Crossfade Bridge"
-                  else "ExoPlayer 클리핑 + 크로스페이드 브리지",
+                  if (isEn) "True Sample-Accurate Gapless"
+                  else "트루 샘플 단위 갭리스 (무손실 보존)",
                 style = MaterialTheme.typography.labelLarge,
                 color = TextPrimary,
                 fontWeight = FontWeight.SemiBold,
@@ -562,11 +573,11 @@ fun SettingsScreen(
               Text(
                 text =
                   if (s.crossfadeEnabled) {
-                    if (isEn) "Encoder padding clipped · ${s.crossfadeDurationMs}ms equal-power crossfade"
-                    else "인코더 무음 구간 클리핑 · ${s.crossfadeDurationMs}ms 등전력 크로스페이드"
+                    if (isEn) "Zero artificial trimming · ${s.crossfadeDurationMs}ms equal-power crossfade"
+                    else "원음 손실 없음 · ${s.crossfadeDurationMs}ms 등전력 크로스페이드"
                   } else {
-                    if (isEn) "Encoder padding clipped · skipSilence + 300ms overlap"
-                    else "무음 구간 자동 클리핑 · skipSilence + 300ms 오버랩"
+                    if (isEn) "Native container GaplessInfo trimming · continuous AudioTrack"
+                    else "인코더 패딩 자동 보정 · 연속 오디오 파이프라인 (FLAC 원음 보존)"
                   },
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
@@ -944,26 +955,28 @@ private fun SettingsToggleRow(
 
 @Composable
 private fun CoupangCreditBanner(modifier: Modifier = Modifier) {
-  val label = "PRODUCED BY 김기범"
-  val colored =
-    buildAnnotatedString {
-      var colorIndex = 0
-      label.forEach { ch ->
-        if (ch == ' ') {
-          append(ch)
-        } else {
-          withStyle(SpanStyle(color = CoupangLogoColors[colorIndex % CoupangLogoColors.size])) { append(ch) }
-          colorIndex++
-        }
-      }
+  Box(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 4.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    Row(
+      modifier =
+        Modifier
+          .clip(CircleShape)
+          .background(Color.White.copy(alpha = 0.06f))
+          .border(0.9.dp, Brush.horizontalGradient(CoupangLogoColors), CircleShape)
+          .padding(horizontal = 14.dp, vertical = 6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      com.example.ui.components.CoupangProducedByText(
+        fontSize = 13.sp,
+        letterSpacing = 0.8.sp,
+        textAlign = TextAlign.Center,
+      )
     }
-  Text(
-    text = colored,
-    modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-    textAlign = TextAlign.Center,
-    fontWeight = FontWeight.Bold,
-    fontSize = 13.sp,
-    letterSpacing = 1.2.sp,
-    maxLines = 1,
-  )
+  }
 }

@@ -159,4 +159,65 @@ class Media3EqualizerTest {
 
     processor.reset()
   }
+
+  @Test
+  fun media3AudioProcessor_preventsClippingOnHotFlacFloatAnd24BitPcm() {
+    var observedPeak = 0f
+    val processor =
+      Media3EqualizerAudioProcessor(
+        onSignalLevel = { _, peak -> observedPeak = peak },
+      )
+
+    // Test 32-bit float PCM (used by Media3 DefaultAudioSink with float output for FLAC)
+    val floatFmt = AudioFormat(96000, 2, C.ENCODING_PCM_FLOAT)
+    assertEquals(floatFmt, processor.configure(floatFmt))
+    processor.flush()
+    processor.updateEq(
+      enabled = true,
+      bands10 = listOf(8f, 7f, 5f, 3f, 0f, 2f, 4f, 6f, 7f, 6f),
+      virtualizerStrength = 800,
+      reverbIndex = 5,
+      bassStrength = 800,
+    )
+
+    val frames = 512
+    val floatBuf = ByteBuffer.allocateDirect(frames * 2 * 4).order(ByteOrder.LITTLE_ENDIAN)
+    for (i in 0 until frames) {
+      // Near 0 dBFS lossless FLAC sine wave
+      val sample = (sin(2.0 * PI * 65.0 * i / 96000.0) * 0.98).toFloat()
+      floatBuf.putFloat(sample)
+      floatBuf.putFloat(sample)
+    }
+    floatBuf.flip()
+
+    processor.queueInput(floatBuf)
+    val floatOut = processor.output
+    assertEquals(frames * 2 * 4, floatOut.remaining())
+    while (floatOut.hasRemaining()) {
+      val s = floatOut.getFloat()
+      assertTrue("Float output sample $s clipped beyond 0.99!", kotlin.math.abs(s) <= 0.99f)
+    }
+    assertTrue("Signal level peak should be bounded < 0.99, was $observedPeak", observedPeak <= 0.99f)
+
+    // Test 24-bit PCM (common Hi-Res FLAC decoding output)
+    val pcm24Fmt = AudioFormat(48000, 2, C.ENCODING_PCM_24BIT)
+    assertEquals(pcm24Fmt, processor.configure(pcm24Fmt))
+    processor.flush()
+    val pcm24Buf = ByteBuffer.allocateDirect(frames * 2 * 3).order(ByteOrder.LITTLE_ENDIAN)
+    for (i in 0 until frames) {
+      val raw = (sin(2.0 * PI * 110.0 * i / 48000.0) * 8_000_000.0).toInt()
+      pcm24Buf.put((raw and 0xFF).toByte())
+      pcm24Buf.put(((raw ushr 8) and 0xFF).toByte())
+      pcm24Buf.put(((raw ushr 16) and 0xFF).toByte())
+      pcm24Buf.put((raw and 0xFF).toByte())
+      pcm24Buf.put(((raw ushr 8) and 0xFF).toByte())
+      pcm24Buf.put(((raw ushr 16) and 0xFF).toByte())
+    }
+    pcm24Buf.flip()
+
+    processor.queueInput(pcm24Buf)
+    val pcm24Out = processor.output
+    assertEquals(frames * 2 * 3, pcm24Out.remaining())
+    processor.reset()
+  }
 }
