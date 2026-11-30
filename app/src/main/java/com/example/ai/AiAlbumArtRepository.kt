@@ -330,12 +330,12 @@ class PlaceholderAiAlbumArtRepository : AiAlbumArtRepository {
   companion object {
     private val samplePalettes =
       listOf(
-        Triple(0xFF132A63.toInt(), 0xFF3B82F6.toInt(), 0xFF93C5FD.toInt()),
+        Triple(0xFF3D2312.toInt(), 0xFFF4542C.toInt(), 0xFFFFB4A0.toInt()),
         Triple(0xFF3B0E49.toInt(), 0xFFC026D3.toInt(), 0xFFF0ABFC.toInt()),
         Triple(0xFF0A3A3D.toInt(), 0xFF14B8A6.toInt(), 0xFF99F6E4.toInt()),
         Triple(0xFF4C1124.toInt(), 0xFFF43F5E.toInt(), 0xFFFDA4AF.toInt()),
         Triple(0xFF42210B.toInt(), 0xFFF59E0B.toInt(), 0xFFFDE68A.toInt()),
-        Triple(0xFF1E293B.toInt(), 0xFF38BDF8.toInt(), 0xFFBAE6FD.toInt()),
+        Triple(0xFF0B3A4D.toInt(), 0xFF30B4DC.toInt(), 0xFFBDEAF7.toInt()),
       )
 
     fun selectPalette(title: String, artist: String, styleId: String): Triple<Int, Int, Int> {

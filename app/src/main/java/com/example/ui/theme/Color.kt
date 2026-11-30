@@ -2,13 +2,13 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val ObsidianVoid = Color(0xFF0B0C10)
-val GlassSurface = Color(0xFF161922)
-val GlassSurfaceElevated = Color(0xFF1F2432)
+val ObsidianVoid = Color(0xFF0E0A08)
+val GlassSurface = Color(0xFF1E1410)
+val GlassSurfaceElevated = Color(0xFF2A1B14)
 val GlassBorder = Color(0x24FFFFFF)
 val GlassHighlight = Color(0x18FFFFFF)
 val TextPrimary = Color(0xFFF8FAFC)
-val TextSecondary = Color(0xFF94A3B8)
+val TextSecondary = Color(0xFFC4B2A5)
 val CoupangBrown = Color(0xFF915028)
 val CoupangRed = Color(0xFFF4542C)
 val CoupangYellow = Color(0xFFFCC000)

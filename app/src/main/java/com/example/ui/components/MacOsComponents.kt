@@ -372,50 +372,57 @@ fun SubScreenTopBar(
   modifier: Modifier = Modifier,
   trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
-  Row(
+  Box(
     modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
+    contentAlignment = Alignment.Center,
   ) {
-    IconButton(
-      onClick = onBack,
-      modifier = Modifier.minimumInteractiveComponentSize().testTag("subscreen_back_button"),
-    ) {
-      Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "뒤로", tint = TextPrimary)
-    }
     Text(
       text = title,
       style = MaterialTheme.typography.titleLarge,
       color = TextPrimary,
+      textAlign = TextAlign.Center,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.weight(1f),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 96.dp),
     )
-    trailingContent()
     Row(
-      modifier =
-        Modifier
-          .padding(end = 6.dp)
-          .clip(CircleShape)
-          .background(Color.White.copy(alpha = 0.12f))
-          .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-          .clickable(onClick = onGoHome)
-          .padding(horizontal = 11.dp, vertical = 7.dp)
-          .testTag("go_home_button"),
+      modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-      Icon(
-        Icons.Rounded.Home,
-        contentDescription = "홈 화면으로",
-        tint = TextPrimary,
-        modifier = Modifier.size(16.dp),
-      )
-      Text(
-        text = "홈",
-        style = MaterialTheme.typography.bodyMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = TextPrimary,
-      )
+      IconButton(
+        onClick = onBack,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("subscreen_back_button"),
+      ) {
+        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "뒤로", tint = TextPrimary)
+      }
+      Spacer(modifier = Modifier.weight(1f))
+      trailingContent()
+      Row(
+        modifier =
+          Modifier
+            .padding(end = 6.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.12f))
+            .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+            .clickable(onClick = onGoHome)
+            .padding(horizontal = 11.dp, vertical = 7.dp)
+            .testTag("go_home_button"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Icon(
+          Icons.Rounded.Home,
+          contentDescription = "홈 화면으로",
+          tint = TextPrimary,
+          modifier = Modifier.size(16.dp),
+        )
+        Text(
+          text = "홈",
+          style = MaterialTheme.typography.bodyMedium,
+          fontWeight = FontWeight.SemiBold,
+          color = TextPrimary,
+        )
+      }
     }
   }
 }
