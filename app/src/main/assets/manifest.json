@@ -12,6 +12,6 @@
     "version": "0.2.0",
     "abiTargets": ["arm64-v8a", "armeabi-v7a", "x86_64"]
   },
-  "otaFeedUrl": "https://raw.githubusercontent.com/macamp-audio/macamp-releases/main/versions.json",
-  "bundleUrl": "https://raw.githubusercontent.com/macamp-audio/macamp-releases/main/ota-bundle.json"
+  "otaFeedUrl": "https://raw.githubusercontent.com/cassmania/musicplayer/main/versions.json",
+  "bundleUrl": "https://raw.githubusercontent.com/cassmania/musicplayer/main/ota-bundle.json"
 }
