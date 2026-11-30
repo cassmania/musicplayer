@@ -31,7 +31,7 @@ data class MacAmpSkinColors(
   val blurIntensity: GlassBlurIntensity = GlassBlurIntensity.FROSTED,
   val blurRadiusDp: Dp = 18.dp,
   val backdropGlowAlpha: Float = 0.34f,
-  val sheetContainerColor: Color = Color(0xE0141720),
+  val sheetContainerColor: Color = Color(0xE01C120D),
 )
 
 @Stable
@@ -107,10 +107,10 @@ fun MacAmpDynamicThemeProvider(
   val borderAlpha by animateFloatAsState(targetValue = blurIntensity.borderAlpha, animationSpec = animSpecFloat, label = "glass_border_alpha")
   val sheetAlpha by animateFloatAsState(targetValue = blurIntensity.sheetAlpha, animationSpec = animSpecFloat, label = "glass_sheet_alpha")
 
-  val glassSurface = lerp(Color(0xFF10131C), top, 0.25f).copy(alpha = (0.68f + surfaceTintAlpha).coerceIn(0.68f, 0.94f))
-  val glassElevated = lerp(Color(0xFF1A1E2B), accent, 0.14f).copy(alpha = (0.72f + elevatedTintAlpha).coerceIn(0.72f, 0.96f))
+  val glassSurface = lerp(Color(0xFF18100C), top, 0.25f).copy(alpha = (0.68f + surfaceTintAlpha).coerceIn(0.68f, 0.94f))
+  val glassElevated = lerp(Color(0xFF261811), accent, 0.14f).copy(alpha = (0.72f + elevatedTintAlpha).coerceIn(0.72f, 0.96f))
   val glassBorder = lerp(Color.White, accent, 0.22f).copy(alpha = borderAlpha.coerceIn(0.08f, 0.40f))
-  val sheetContainerColor = lerp(Color(0xFF0E121C), bottom, 0.45f).copy(alpha = sheetAlpha)
+  val sheetContainerColor = lerp(Color(0xFF140D09), bottom, 0.45f).copy(alpha = sheetAlpha)
 
   val skinColors =
     MacAmpSkinColors(
