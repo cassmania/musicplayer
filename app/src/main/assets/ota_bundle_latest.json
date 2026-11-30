@@ -1,7 +1,7 @@
 {
-  "bundleVersion": "2026.11.3",
+  "bundleVersion": "2026.11.4",
   "minAppVersion": "1.0.0",
-  "releaseNotes": "Sequoia Sunset / Titanium Frost / Midnight Berry 스쿼클 테마 3종 + Studio Spatial & Lo-Fi Warmth EQ 프리셋 OTA 번들",
+  "releaseNotes": "Aurora Mint / Amber Dusk / Deep Ocean 스쿼클 테마 3종 추가 (기존 OTA 테마·EQ 프리셋 유지)",
   "themes": [
     {
       "id": "ota_sequoia_sunset",
@@ -35,6 +35,39 @@
       "swatchEndHex": "#581C87",
       "accentHex": "#E879F9",
       "isOta": true
+    },
+    {
+      "id": "ota_aurora_mint",
+      "nameKo": "오로라 민트 (OTA)",
+      "nameEn": "Aurora Mint (OTA)",
+      "topGradientHex": "#0F3A3A",
+      "bottomGradientHex": "#07100F",
+      "swatchStartHex": "#5EEAD4",
+      "swatchEndHex": "#115E59",
+      "accentHex": "#2DD4BF",
+      "isOta": true
+    },
+    {
+      "id": "ota_amber_dusk",
+      "nameKo": "앰버 더스크 (OTA)",
+      "nameEn": "Amber Dusk (OTA)",
+      "topGradientHex": "#3D2A0E",
+      "bottomGradientHex": "#0F0B06",
+      "swatchStartHex": "#FBBF24",
+      "swatchEndHex": "#92400E",
+      "accentHex": "#F59E0B",
+      "isOta": true
+    },
+    {
+      "id": "ota_deep_ocean",
+      "nameKo": "딥 오션 (OTA)",
+      "nameEn": "Deep Ocean (OTA)",
+      "topGradientHex": "#0B2545",
+      "bottomGradientHex": "#050A14",
+      "swatchStartHex": "#60A5FA",
+      "swatchEndHex": "#1E3A8A",
+      "accentHex": "#3B82F6",
+      "isOta": true
     }
   ],
   "eqPresets": [
@@ -42,7 +75,18 @@
       "id": "ota_spatial_studio",
       "nameKo": "스페이셜 스튜디오 (OTA)",
       "nameEn": "Spatial Studio (OTA)",
-      "bands10": [3.5, 3.0, 1.5, 0.5, 0.0, 1.0, 2.5, 4.0, 4.5, 3.5],
+      "bands10": [
+        3.5,
+        3.0,
+        1.5,
+        0.5,
+        0.0,
+        1.0,
+        2.5,
+        4.0,
+        4.5,
+        3.5
+      ],
       "bassBoost": 550,
       "virtualizer": 850,
       "reverbIndex": 4,
@@ -52,7 +96,18 @@
       "id": "ota_lofi_warmth",
       "nameKo": "로파이 웜스 (OTA)",
       "nameEn": "Lo-Fi Warmth (OTA)",
-      "bands10": [4.5, 4.0, 3.0, 2.0, 0.5, -1.0, -1.5, -2.0, -1.0, -2.5],
+      "bands10": [
+        4.5,
+        4.0,
+        3.0,
+        2.0,
+        0.5,
+        -1.0,
+        -1.5,
+        -2.0,
+        -1.0,
+        -2.5
+      ],
       "bassBoost": 650,
       "virtualizer": 450,
       "reverbIndex": 2,
