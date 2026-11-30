@@ -154,7 +154,7 @@ fun SkinThemeScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
             ) {
               Text(
-                text = if (isEn) "Hera Music Player" else "헤라 뮤직 플레이어",
+                text = if (isEn) "Coupang Music Player" else "쿠팡 뮤직 플레이어",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,

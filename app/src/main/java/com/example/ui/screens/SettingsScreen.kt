@@ -61,7 +61,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.CoupangLogoColors
 import androidx.compose.ui.unit.dp
 import com.example.model.AudioFocusPolicy
 import com.example.model.CrossfadeCurve
@@ -125,6 +131,8 @@ fun SettingsScreen(
       onBack = onBack,
       onGoHome = onGoHome,
     )
+
+    CoupangCreditBanner()
 
     LazyColumn(
       modifier = Modifier.fillMaxSize(),
@@ -931,4 +939,31 @@ private fun SettingsToggleRow(
       modifier = switchModifier,
     )
   }
+}
+
+
+@Composable
+private fun CoupangCreditBanner(modifier: Modifier = Modifier) {
+  val label = "PRODUCED BY 김기범"
+  val colored =
+    buildAnnotatedString {
+      var colorIndex = 0
+      label.forEach { ch ->
+        if (ch == ' ') {
+          append(ch)
+        } else {
+          withStyle(SpanStyle(color = CoupangLogoColors[colorIndex % CoupangLogoColors.size])) { append(ch) }
+          colorIndex++
+        }
+      }
+    }
+  Text(
+    text = colored,
+    modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+    textAlign = TextAlign.Center,
+    fontWeight = FontWeight.Bold,
+    fontSize = 13.sp,
+    letterSpacing = 1.2.sp,
+    maxLines = 1,
+  )
 }

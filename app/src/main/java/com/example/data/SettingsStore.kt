@@ -27,7 +27,7 @@ class SettingsStore(private val context: Context) {
   private val json = Json { ignoreUnknownKeys = true }
 
   private object Keys {
-    val ACTIVE_SKIN_ID = stringPreferencesKey("active_skin_id")
+    val ACTIVE_SKIN_ID = stringPreferencesKey("active_skin_id_v2")
     val GLASS_BLUR_INTENSITY = stringPreferencesKey("glass_blur_intensity")
     val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
     val ACTIVE_EQ_PRESET_ID = stringPreferencesKey("active_eq_preset_id")
@@ -108,7 +108,7 @@ class SettingsStore(private val context: Context) {
         } ?: VisualizerDisplayMode.SPECTRUM
 
       PlayerSettings(
-        activeSkinId = prefs[Keys.ACTIVE_SKIN_ID] ?: "royal_blue",
+        activeSkinId = prefs[Keys.ACTIVE_SKIN_ID] ?: "coupang",
         glassBlurIntensity = savedBlur,
         eqEnabled = prefs[Keys.EQ_ENABLED] ?: true,
         activeEqPresetId = prefs[Keys.ACTIVE_EQ_PRESET_ID] ?: "electronic",

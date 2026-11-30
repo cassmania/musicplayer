@@ -329,7 +329,7 @@ class LyricsRepository(
     val request =
       Request.Builder()
         .url(urlBuilder.build())
-        .header("User-Agent", "HeraMusicPlayer/1.2.0 (Android Music Player)")
+        .header("User-Agent", "CoupangMusicPlayer/1.2.0 (Android Music Player)")
         .build()
 
     httpClient.newCall(request).execute().use { response ->
@@ -360,7 +360,7 @@ class LyricsRepository(
     val request =
       Request.Builder()
         .url(urlBuilder.build())
-        .header("User-Agent", "HeraMusicPlayer/1.2.0 (Android Music Player)")
+        .header("User-Agent", "CoupangMusicPlayer/1.2.0 (Android Music Player)")
         .build()
 
     httpClient.newCall(request).execute().use { response ->

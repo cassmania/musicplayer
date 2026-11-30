@@ -1,6 +1,6 @@
 {
-  "name": "Hera Music Player",
-  "description": "Hera Music Player (헤라 뮤직 플레이어) — squircle & glassmorphic mobile audio player powered by a Rust DSP/manifest core and Jetpack Compose Media3 playback.",
+  "name": "Coupang Music Player",
+  "description": "Coupang Music Player (쿠팡 뮤직 플레이어) — squircle & glassmorphic mobile audio player powered by a Rust DSP/manifest core and Jetpack Compose Media3 playback.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

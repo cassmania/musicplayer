@@ -323,8 +323,8 @@ fun NowPlayingScreen(
             Text(
               text =
                 if (track != null) "${track.artist} · ${track.album}"
-                else if (isEn) "Hera Music Player · Studio"
-                else "헤라 뮤직 플레이어 · 스튜디오",
+                else if (isEn) "Coupang Music Player · Studio"
+                else "쿠팡 뮤직 플레이어 · 스튜디오",
               style = MaterialTheme.typography.bodyLarge,
               color = TextSecondary,
               maxLines = 1,

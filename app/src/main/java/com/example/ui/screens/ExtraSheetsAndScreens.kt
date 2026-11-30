@@ -554,7 +554,7 @@ fun FaqDialog(
 ) {
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text(if (isEn) "Hera Music Player FAQ" else "헤라 뮤직 플레이어 FAQ") },
+    title = { Text(if (isEn) "Coupang Music Player FAQ" else "쿠팡 뮤직 플레이어 FAQ") },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Q. Rust 코어는 어떻게 동작하나요?", fontWeight = FontWeight.Bold)

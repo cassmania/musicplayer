@@ -258,7 +258,7 @@ fun SyncedLyricsOverlay(
           }
           Text(
             text = track?.let { "${it.title} · ${it.artist}" }
-              ?: if (isEn) "Hera Music Player" else "헤라 뮤직 플레이어",
+              ?: if (isEn) "Coupang Music Player" else "쿠팡 뮤직 플레이어",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
             maxLines = 1,
