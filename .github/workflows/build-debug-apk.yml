@@ -3,6 +3,9 @@ name: Build Debug APK (Coupang Music Player)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-debug-apk:
     runs-on: ubuntu-latest
@@ -60,3 +63,18 @@ jobs:
           name: coupang-music-player-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      # 로그인 없이 받을 수 있는 공개 다운로드 링크(카카오톡 공유용)를 릴리스에 올린다.
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/*.apk coupang-music-player-debug.apk
+          if ! gh release view debug-latest >/dev/null 2>&1; then
+            gh release create debug-latest \
+              --title "Coupang Music Player (debug APK)" \
+              --notes "최신 디버그 APK. 워크플로우를 실행할 때마다 같은 파일이 덮어써집니다." \
+              --prerelease --target "${{ github.sha }}"
+          fi
+          gh release upload debug-latest coupang-music-player-debug.apk --clobber
+          echo "다운로드: https://github.com/${{ github.repository }}/releases/download/debug-latest/coupang-music-player-debug.apk" >> "$GITHUB_STEP_SUMMARY"
