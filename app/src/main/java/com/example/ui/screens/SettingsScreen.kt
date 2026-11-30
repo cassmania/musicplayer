@@ -1,5 +1,13 @@
 package com.example.ui.screens
 
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,13 +69,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.sp
-import com.example.ui.theme.CoupangLogoColors
 import androidx.compose.ui.unit.dp
 import com.example.model.AudioFocusPolicy
 import com.example.model.CrossfadeCurve
@@ -124,15 +126,43 @@ fun SettingsScreen(
   val isEn = state.settings.language == LanguageMode.EN
   val s = state.settings
   val hasUpdate = state.otaStatus?.hasUpdate == true
+  val appCtx = androidx.compose.ui.platform.LocalContext.current
+  var appLatest by remember { mutableStateOf<com.example.update.AppUpdater.Release?>(null) }
+  var appChecked by remember { mutableStateOf(false) }
+  val appScope = androidx.compose.runtime.rememberCoroutineScope()
+  fun recheckApp() {
+    appChecked = false
+    appScope.launch { appLatest = runCatching { com.example.update.AppUpdater.latest() }.getOrNull(); appChecked = true }
+  }
+  LaunchedEffect(Unit) { recheckApp() }
+  val appCurrent = com.example.update.AppUpdater.installedVersion(appCtx)
+  val appHasNew = appLatest?.let { com.example.update.AppUpdater.newer(it.version, appCurrent) } == true
 
   Column(modifier = modifier.fillMaxSize()) {
-    SubScreenTopBar(
-      title = if (isEn) "Settings" else "설정",
-      onBack = onBack,
-      onGoHome = onGoHome,
-    )
-
-    CoupangCreditBanner()
+    // '설정' 제목은 왼쪽, 만든 사람 표시는 화면 가운데(글씨 12sp × 1.4 × 1.2 = 20.2sp). 모두 같은 줄
+    Box(modifier = Modifier.fillMaxWidth()) {
+      SubScreenTopBar(
+        title = "",
+        onBack = onBack,
+        onGoHome = onGoHome,
+      )
+      Box(modifier = Modifier.matchParentSize(), contentAlignment = Alignment.CenterStart) {
+        Text(
+          text = if (isEn) "Settings" else "설정",
+          style = MaterialTheme.typography.titleLarge,
+          color = TextPrimary,
+          modifier = Modifier.padding(start = 56.dp),
+        )
+      }
+      Box(modifier = Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
+        com.example.ui.components.CoupangProducedByText(
+          fontSize = 20.2.sp,
+          letterSpacing = 0.4.sp,
+          textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+          modifier = Modifier.testTag("settings_produced_by"),
+        )
+      }
+    }
 
     LazyColumn(
       modifier = Modifier.fillMaxSize(),
@@ -142,30 +172,24 @@ fun SettingsScreen(
         SettingsActionRow(
           icon = Icons.Rounded.Home,
           title = if (isEn) "Go to Home Screen" else "홈 화면으로 바로가기",
-          subtitle = if (isEn) "Return to For You & Library" else "나를 위한 · 음악 라이브러리 홈으로 이동",
+          subtitle = if (isEn) "Return to Home & Library" else "홈 · 음악 라이브러리 홈으로 이동",
           onClick = onGoHome,
           modifier = Modifier.testTag("settings_go_home_row"),
         )
       }
       // 업그레이드
-      item { SectionLabel(if (isEn) "Upgrade & GitHub" else "업그레이드 · GitHub") }
+      item { SectionLabel(if (isEn) "Upgrade & OTA" else "업그레이드") }
       item {
-        val apkUpdate = state.otaStatus?.appReleaseUpdate
-        val updateSubtitle =
-          when {
-            apkUpdate?.hasAppUpdate == true ->
-              if (isEn) "App v${com.example.BuildConfig.VERSION_NAME} → GitHub v${apkUpdate.latestVersion} ready"
-              else "앱 v${com.example.BuildConfig.VERSION_NAME} → GitHub v${apkUpdate.latestVersion} 업데이트 가능"
-            s.customOtaFeedUrl.isNotBlank() ->
-              "App v${com.example.BuildConfig.VERSION_NAME} · GitHub 연동됨"
-            else ->
-              "App v${com.example.BuildConfig.VERSION_NAME} · Bundle v${s.installedBundleVersion}"
-          }
         SettingsActionRow(
           icon = Icons.Rounded.RocketLaunch,
-          title = if (isEn) "GitHub APK & OTA Update" else "GitHub 버전 업데이트",
-          subtitle = updateSubtitle,
-          badgeCount = if (hasUpdate) 1 else 0,
+          title = if (isEn) "Version Update" else "버전 업데이트",
+          subtitle =
+            when {
+              appHasNew -> "v$appCurrent → 새 버전 v${appLatest?.version} 있음"
+              appChecked && appLatest != null -> "v$appCurrent · 최신 버전입니다"
+              else -> "v$appCurrent"
+            },
+          badgeCount = if (hasUpdate || appHasNew) 1 else 0,
           onClick = onOpenUpdates,
           modifier = Modifier.testTag("settings_version_update"),
         )
@@ -527,17 +551,36 @@ fun SettingsScreen(
         }
       }
       item {
+        // 고음질 출력(24비트 이상 원음): 재생 서비스가 시작될 때 읽으므로 앱을 다시 켜면 적용
+        val hrCtx = androidx.compose.ui.platform.LocalContext.current
+        val hrPrefs = remember { hrCtx.getSharedPreferences("audio_quality", android.content.Context.MODE_PRIVATE) }
+        var hiRes by remember { mutableStateOf(hrPrefs.getBoolean("hi_res", false)) }
+        SettingsToggleRow(
+          icon = Icons.Rounded.GraphicEq,
+          title = if (isEn) "Hi-Res Output (24-bit+)" else "고음질 출력 (24비트 이상 원음)",
+          subtitle =
+            if (isEn) "FLAC/WAV/ALAC 24-bit·96kHz play without 16-bit reduction. Those songs use the phone's built-in EQ instead of the in-app one. Applies after restarting the app."
+            else "24비트·96kHz FLAC·WAV·ALAC 를 16비트로 줄이지 않고 내보냅니다. 이 곡들은 앱 EQ 대신 폰 기본 EQ 로 같은 설정을 겁니다. 앱을 다시 켜면 적용됩니다.",
+          checked = hiRes,
+          onCheckedChange = {
+            hiRes = it
+            hrPrefs.edit().putBoolean("hi_res", it).apply()
+          },
+          switchModifier = Modifier.testTag("settings_hires_switch"),
+        )
+      }
+      item {
         val gaplessSubtitle =
           when {
             s.gaplessEnabled && s.crossfadeEnabled ->
-              if (isEn) "Active · True Gapless + ${s.crossfadeDurationMs}ms crossfade"
-              else "활성 · 트루 갭리스 및 ${s.crossfadeDurationMs}ms 크로스페이드"
+              if (isEn) "Active · ExoPlayer clipping + ${s.crossfadeDurationMs}ms crossfade"
+              else "활성 · ExoPlayer 클리핑 및 ${s.crossfadeDurationMs}ms 크로스페이드"
             s.gaplessEnabled ->
-              if (isEn) "Active · Sample-accurate Media3 gapless album playback"
-              else "활성 · Media3 샘플 단위 무간격 앨범 연속 재생"
+              if (isEn) "Active · ExoPlayer silence clipping & 300ms seamless bridge"
+              else "활성 · ExoPlayer 무음 클리핑 및 300ms 심리스 전환"
             else ->
-              if (isEn) "Off · Standard track boundaries"
-              else "끔 · 기본 트랙 간격으로 재생"
+              if (isEn) "Off · Standard unclipped track boundaries"
+              else "끔 · 클리핑 없이 기본 트랙 간격으로 재생"
           }
         SettingsToggleRow(
           icon = Icons.Rounded.AllInclusive,
@@ -564,8 +607,8 @@ fun SettingsScreen(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
               Text(
                 text =
-                  if (isEn) "True Sample-Accurate Gapless"
-                  else "트루 샘플 단위 갭리스 (무손실 보존)",
+                  if (isEn) "ExoPlayer Clipping + Crossfade Bridge"
+                  else "ExoPlayer 클리핑 + 크로스페이드 브리지",
                 style = MaterialTheme.typography.labelLarge,
                 color = TextPrimary,
                 fontWeight = FontWeight.SemiBold,
@@ -573,11 +616,11 @@ fun SettingsScreen(
               Text(
                 text =
                   if (s.crossfadeEnabled) {
-                    if (isEn) "Zero artificial trimming · ${s.crossfadeDurationMs}ms equal-power crossfade"
-                    else "원음 손실 없음 · ${s.crossfadeDurationMs}ms 등전력 크로스페이드"
+                    if (isEn) "Encoder padding clipped · ${s.crossfadeDurationMs}ms equal-power crossfade"
+                    else "인코더 무음 구간 클리핑 · ${s.crossfadeDurationMs}ms 등전력 크로스페이드"
                   } else {
-                    if (isEn) "Native container GaplessInfo trimming · continuous AudioTrack"
-                    else "인코더 패딩 자동 보정 · 연속 오디오 파이프라인 (FLAC 원음 보존)"
+                    if (isEn) "Encoder padding clipped · skipSilence + 300ms overlap"
+                    else "무음 구간 자동 클리핑 · skipSilence + 300ms 오버랩"
                   },
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
@@ -949,34 +992,5 @@ private fun SettingsToggleRow(
         ),
       modifier = switchModifier,
     )
-  }
-}
-
-
-@Composable
-private fun CoupangCreditBanner(modifier: Modifier = Modifier) {
-  Box(
-    modifier =
-      modifier
-        .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = 4.dp),
-    contentAlignment = Alignment.Center,
-  ) {
-    Row(
-      modifier =
-        Modifier
-          .clip(CircleShape)
-          .background(Color.White.copy(alpha = 0.06f))
-          .border(0.9.dp, Brush.horizontalGradient(CoupangLogoColors), CircleShape)
-          .padding(horizontal = 14.dp, vertical = 6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      com.example.ui.components.CoupangProducedByText(
-        fontSize = 13.sp,
-        letterSpacing = 0.8.sp,
-        textAlign = TextAlign.Center,
-      )
-    }
   }
 }

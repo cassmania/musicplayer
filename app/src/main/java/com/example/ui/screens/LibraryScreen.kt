@@ -1,5 +1,15 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -158,6 +168,8 @@ fun LibraryScreen(
   onDeleteSelectedTracks: () -> Unit = {},
   onDeleteSingleTrack: (String) -> Unit = {},
   onOpenAiCoverStudio: (String?) -> Unit = {},
+  onOpenDownloader: (String) -> Unit = {},
+  onSaveTags: (trackId: String, title: String, artist: String, album: String, genre: String) -> Unit = { _, _, _, _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   val isEn = state.settings.language == LanguageMode.EN
@@ -167,6 +179,8 @@ fun LibraryScreen(
   var isSearchFocused by remember { mutableStateOf(false) }
   var showFilterChipsManual by remember { mutableStateOf(false) }
   var contextTrack by remember { mutableStateOf<TrackItem?>(null) }
+  var deleteConfirmTrack by remember { mutableStateOf<TrackItem?>(null) }
+  var tagEditTrack by remember { mutableStateOf<TrackItem?>(null) }
   var showCreatePlaylistDialog by remember { mutableStateOf(false) }
   var showCreateSmartDialog by remember { mutableStateOf(false) }
 
@@ -311,6 +325,8 @@ fun LibraryScreen(
             onPickAudioFiles = onPickAudioFiles,
             onPickVaultFolder = onPickVaultFolder,
             onOpenAiCoverStudio = onOpenAiCoverStudio,
+            onOpenDownloader = onOpenDownloader,
+            onMoreClick = { contextTrack = it },
           )
         }
       LibraryTab.SONGS ->
@@ -442,6 +458,50 @@ fun LibraryScreen(
         contextTrack = null
         onOpenAiCoverStudio(track.id)
       },
+      onEditTags = {
+        contextTrack = null
+        tagEditTrack = track
+      },
+      onOpenFolder = {
+        contextTrack = null
+        onOpenCollection(track.folderName, state.tracks.filter { it.folderName == track.folderName }, false, -1L, "folder")
+      },
+      onDelete = {
+        contextTrack = null
+        deleteConfirmTrack = track
+      },
+    )
+  }
+
+  deleteConfirmTrack?.let { track ->
+    AlertDialog(
+      onDismissRequest = { deleteConfirmTrack = null },
+      title = { Text(if (isEn) "Delete from library?" else "보관함에서 삭제할까요?") },
+      text = {
+        Text(
+          if (isEn) "'${track.title}' is removed from the library and all playlists. The music file on the phone stays."
+          else "'${track.title}'을(를) 보관함과 모든 재생목록에서 뺍니다. 휴대폰의 음악 파일은 지우지 않습니다.",
+        )
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          onDeleteSingleTrack(track.id)
+          deleteConfirmTrack = null
+        }) { Text(if (isEn) "Delete" else "삭제", color = Color(0xFFFF5A5F)) }
+      },
+      dismissButton = { TextButton(onClick = { deleteConfirmTrack = null }) { Text(if (isEn) "Cancel" else "취소") } },
+    )
+  }
+
+  tagEditTrack?.let { track ->
+    TrackTagEditDialog(
+      track = track,
+      isEn = isEn,
+      onDismiss = { tagEditTrack = null },
+      onSave = { title, artist, album, genre ->
+        onSaveTags(track.id, title, artist, album, genre)
+        tagEditTrack = null
+      },
     )
   }
 
@@ -469,6 +529,7 @@ fun LibraryScreen(
   }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ForYouContent(
   state: MacAmpUiState,
@@ -479,12 +540,389 @@ private fun ForYouContent(
   onPickAudioFiles: () -> Unit,
   onPickVaultFolder: () -> Unit,
   onOpenAiCoverStudio: (String?) -> Unit,
+  onOpenDownloader: (String) -> Unit = {},
+  // 홈의 곡을 길게 누르거나 ⋮ 단추: 태그 수정·삭제·폴더로 이동 메뉴
+  onMoreClick: (TrackItem) -> Unit = {},
 ) {
   val skin = LocalMacAmpSkin.current
-  val featured = state.tracks.take(8)
-  val favorites = state.favoriteTracks.ifEmpty { state.tracks }
-  val recent = state.recentTracks
-  val mostPlayed = state.mostPlayedTracks
+  val homeCtx = androidx.compose.ui.platform.LocalContext.current
+  var homeLayout by remember { mutableStateOf(HomeLayout.load(homeCtx)) }
+  var showHomeEditor by remember { mutableStateOf(false) }
+  // 칸마다 사용자가 정한 곡 수(0 = 기본)
+  fun <T> List<T>.lim(key: String, def: Int = 0): List<T> {
+    val n = homeLayout.limit(key, def)
+    return if (n > 0) take(n) else this
+  }
+  val featured = state.tracks.lim("featured", 8)
+  val favorites = state.favoriteTracks.ifEmpty { state.tracks }.lim("favorites")
+  val recent = state.recentTracks.lim("recent")
+  val mostPlayed = state.mostPlayedTracks.lim("mostplayed")
+  val added = remember(state.tracks) { state.tracks.sortedByDescending { it.dateAdded } }.lim("added", 12)
+  val shuffled = remember(state.tracks.size) { state.tracks.shuffled() }.lim("shuffle", 12)
+  if (showHomeEditor) {
+    HomeLayoutDialog(
+      layout = homeLayout,
+      isEn = isEn,
+      onDismiss = { showHomeEditor = false },
+      onSave = {
+        homeLayout = it
+        HomeLayout.save(homeCtx, it)
+        showHomeEditor = false
+      },
+    )
+  }
+  val sections: Map<String, androidx.compose.foundation.lazy.LazyListScope.() -> Unit> = mapOf(
+    "download" to {
+      // 받기: 검색창 한 줄. 검색하면 받기 화면에 결과가 세로로 길게 나온다
+      item(key = "home_download") {
+        com.example.download.DownloadHomeBar(onSearch = onOpenDownloader, modifier = Modifier.padding(horizontal = 16.dp))
+      }
+    },
+    "added" to {
+      item(key = "home_added") {
+        CoverStrip(if (isEn) "Recently Added" else "최근 추가", added, homeLayout.cardDp("added"), onPlayTracks, onMoreClick)
+      }
+    },
+    "shuffle" to {
+      item(key = "home_shuffle") {
+        CoverStrip(if (isEn) "Shuffle Picks" else "무작위 추천", shuffled, homeLayout.cardDp("shuffle"), onPlayTracks, onMoreClick)
+      }
+    },
+    "featured" to {
+      // Top Featured Carousel
+      item {
+        LazyRow(
+          contentPadding = PaddingValues(horizontal = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          itemsIndexed(featured) { idx, track ->
+            Column(
+              modifier =
+                Modifier
+                  .width(homeLayout.cardDp("featured").dp)
+                  .combinedClickable(onLongClick = { onMoreClick(track) }) { onPlayTracks(featured, idx, false) },
+            ) {
+              Box {
+                SquircleArtwork(track = track, size = homeLayout.cardDp("featured").dp, cornerRadius = 18.dp)
+                Box(
+                  modifier =
+                    Modifier
+                      .align(Alignment.BottomEnd)
+                      .padding(8.dp)
+                      .size(30.dp)
+                      .clip(CircleShape)
+                      .background(Color.Black.copy(alpha = 0.55f)),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    Icons.Rounded.PlayArrow,
+                    contentDescription = "재생",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+              Spacer(Modifier.height(8.dp))
+              Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = track.artist,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+    },
+    "import" to {
+      // Obsidian-style Quick Vault Import Pill Row
+      item {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Box(
+            modifier =
+              Modifier
+                .weight(1f)
+                .clip(SquircleShapeMedium)
+                .background(Color.White.copy(alpha = 0.08f))
+                .border(0.8.dp, Color.White.copy(alpha = 0.14f), SquircleShapeMedium)
+                .clickable(onClick = onPickVaultFolder)
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .testTag("import_vault_button"),
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = skin.accent, modifier = Modifier.size(20.dp))
+              Text(
+                text = if (isEn) "Add Music Vault" else "Vault 폴더 스캔",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimary,
+              )
+            }
+          }
+          Box(
+            modifier =
+              Modifier
+                .weight(1f)
+                .clip(SquircleShapeMedium)
+                .background(Color.White.copy(alpha = 0.08f))
+                .border(0.8.dp, Color.White.copy(alpha = 0.14f), SquircleShapeMedium)
+                .clickable(onClick = onPickAudioFiles)
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .testTag("import_mp3_button"),
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = skin.accent, modifier = Modifier.size(20.dp))
+              Text(
+                text = if (isEn) "Pick MP3 Files" else "MP3 파일 추가",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = TextPrimary,
+              )
+            }
+          }
+        }
+      }
+    },
+    "aicover" to {
+      // AI Album Art Generator Card for tracks missing cover art or metadata
+      item {
+        val missingCount = state.tracksMissingMetadata.size
+        Row(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 16.dp)
+              .clip(SquircleShapeMedium)
+              .background(skin.accent.copy(alpha = 0.14f))
+              .border(0.9.dp, skin.accent.copy(alpha = 0.42f), SquircleShapeMedium)
+              .clickable { onOpenAiCoverStudio(state.tracksMissingMetadata.firstOrNull()?.id) }
+              .padding(horizontal = 14.dp, vertical = 12.dp)
+              .testTag("for_you_ai_cover_studio_card"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Box(
+            modifier =
+              Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(skin.accent.copy(alpha = 0.24f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AutoAwesome,
+              contentDescription = if (isEn) "AI Album Cover Studio" else "AI 앨범 커버 스튜디오",
+              tint = skin.accent,
+              modifier = Modifier.size(22.dp),
+            )
+          }
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = if (isEn) "AI Album Art Studio" else "AI 앨범 커버 스튜디오",
+              style = MaterialTheme.typography.titleMedium,
+              color = TextPrimary,
+            )
+            Text(
+              text =
+                if (missingCount > 0) {
+                  if (isEn) "$missingCount tracks missing artwork or tags · Sample AI preview"
+                  else "커버/태그 누락 ${missingCount}곡 · 제목·아티스트 기반 샘플 생성"
+                } else {
+                  if (isEn) "Generate custom covers from song title & artist tags"
+                  else "곡 제목·아티스트 태그 기반 맞춤 커버 아트 생성"
+                },
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = TextSecondary,
+          )
+        }
+      }
+    },
+    "favorites" to {
+      // 내 즐겨 찾기 > (2-row compact horizontal columns matching _11)
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          SectionHeaderRow(
+            title = if (isEn) "My Favorites" else "내 즐겨 찾기",
+            onHeaderClick = {
+              onOpenCollection(if (isEn) "My Favorites" else "내 즐겨 찾기", favorites, false, -1L, "favorites")
+            },
+          )
+          val pairs = favorites.chunked(2)
+          LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            items(pairs) { columnTracks ->
+              Column(
+                modifier = Modifier.width(268.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                columnTracks.forEach { t ->
+                  val idx = favorites.indexOf(t).coerceAtLeast(0)
+                  Row(
+                    modifier =
+                      Modifier
+                        .fillMaxWidth()
+                        .clip(SquircleShapeMedium)
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .combinedClickable(onLongClick = { onMoreClick(t) }) { onPlayTracks(favorites, idx, false) }
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    SquircleArtwork(track = t, size = 48.dp, cornerRadius = 11.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = t.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      Text(
+                        text = t.artist,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    IconButton(onClick = { onMoreClick(t) }) {
+                      Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = if (isEn) "More for ${t.title}" else "${t.title} 메뉴(수정·삭제·폴더)",
+                        tint = TextPrimary,
+                        modifier = Modifier.size(20.dp),
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "recent" to {
+      // 최근 재생 > + 리캡 보기 pill button
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              modifier =
+                Modifier
+                  .weight(1f)
+                  .clickable {
+                    onOpenCollection(if (isEn) "Recently Played" else "최근 재생", recent, false, -1L, "recent")
+                  },
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = if (isEn) "Recently Played" else "최근 재생",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary,
+              )
+              Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary)
+            }
+            Box(
+              modifier =
+                Modifier
+                  .clip(CircleShape)
+                  .background(skin.accent.copy(alpha = 0.24f))
+                  .border(0.8.dp, skin.accent.copy(alpha = 0.65f), CircleShape)
+                  .clickable(onClick = onOpenRecap)
+                  .padding(horizontal = 14.dp, vertical = 7.dp)
+                  .testTag("view_recap_button"),
+            ) {
+              Text(
+                text = if (isEn) "View Recap" else "리캡 보기",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+              )
+            }
+          }
+  
+          LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            itemsIndexed(recent.take(8)) { idx, track ->
+              Column(
+                modifier =
+                  Modifier
+                    .width(126.dp)
+                    .combinedClickable(onLongClick = { onMoreClick(track) }) { onPlayTracks(recent, idx, false) },
+              ) {
+                SquircleArtwork(track = track, size = 126.dp, cornerRadius = 16.dp)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                  text = track.title,
+                  style = MaterialTheme.typography.titleMedium,
+                  color = TextPrimary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = track.artist,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = TextSecondary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+        }
+      }
+    },
+    "mostplayed" to {
+      // 최다 재생 >
+      item {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          SectionHeaderRow(
+            title = if (isEn) "Most Played" else "최다 재생",
+            onHeaderClick = {
+              onOpenCollection(if (isEn) "Most Played" else "최다 재생", mostPlayed, true, -1L, "most_played")
+            },
+          )
+          mostPlayed.take(4).forEachIndexed { idx, track ->
+            TrackListRow(
+              track = track,
+              isActive = state.playback.currentTrack?.id == track.id,
+              showPlayCount = true,
+              onClick = { onPlayTracks(mostPlayed, idx, false) },
+              onFavoriteClick = {},
+              onMoreClick = { onMoreClick(track) },
+              modifier = Modifier.padding(horizontal = 8.dp),
+            )
+          }
+        }
+      }
+    },
+  )
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -504,342 +942,20 @@ private fun ForYouContent(
       return@LazyColumn
     }
 
-    // Top Featured Carousel
-    item {
-      LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        itemsIndexed(featured) { idx, track ->
-          Column(
-            modifier =
-              Modifier
-                .width(136.dp)
-                .clickable { onPlayTracks(featured, idx, false) },
-          ) {
-            Box {
-              SquircleArtwork(track = track, size = 136.dp, cornerRadius = 18.dp)
-              Box(
-                modifier =
-                  Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center,
-              ) {
-                Icon(
-                  Icons.Rounded.PlayArrow,
-                  contentDescription = "재생",
-                  tint = Color.White,
-                  modifier = Modifier.size(18.dp),
-                )
-              }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-              text = track.title,
-              style = MaterialTheme.typography.titleMedium,
-              color = TextPrimary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-              text = track.artist,
-              style = MaterialTheme.typography.bodyMedium,
-              color = TextSecondary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-        }
-      }
-    }
-
-    // Obsidian-style Quick Vault Import Pill Row
-    item {
+    // 홈 편집: 보일 칸과 순서를 사용자가 정한다
+    item(key = "home_edit") {
       Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.End,
       ) {
-        Box(
-          modifier =
-            Modifier
-              .weight(1f)
-              .clip(SquircleShapeMedium)
-              .background(Color.White.copy(alpha = 0.08f))
-              .border(0.8.dp, Color.White.copy(alpha = 0.14f), SquircleShapeMedium)
-              .clickable(onClick = onPickVaultFolder)
-              .padding(horizontal = 12.dp, vertical = 12.dp)
-              .testTag("import_vault_button"),
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = skin.accent, modifier = Modifier.size(20.dp))
-            Text(
-              text = if (isEn) "Add Music Vault" else "Vault 폴더 스캔",
-              style = MaterialTheme.typography.bodyMedium,
-              fontWeight = FontWeight.SemiBold,
-              color = TextPrimary,
-            )
-          }
-        }
-        Box(
-          modifier =
-            Modifier
-              .weight(1f)
-              .clip(SquircleShapeMedium)
-              .background(Color.White.copy(alpha = 0.08f))
-              .border(0.8.dp, Color.White.copy(alpha = 0.14f), SquircleShapeMedium)
-              .clickable(onClick = onPickAudioFiles)
-              .padding(horizontal = 12.dp, vertical = 12.dp)
-              .testTag("import_mp3_button"),
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = skin.accent, modifier = Modifier.size(20.dp))
-            Text(
-              text = if (isEn) "Pick MP3 Files" else "MP3 파일 추가",
-              style = MaterialTheme.typography.bodyMedium,
-              fontWeight = FontWeight.SemiBold,
-              color = TextPrimary,
-            )
-          }
+        TextButton(onClick = { showHomeEditor = true }, modifier = Modifier.testTag("home_edit_button")) {
+          Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(if (isEn) "Customize Home" else "홈 편집")
         }
       }
     }
-
-    // AI Album Art Generator Card for tracks missing cover art or metadata
-    item {
-      val missingCount = state.tracksMissingMetadata.size
-      Row(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .clip(SquircleShapeMedium)
-            .background(skin.accent.copy(alpha = 0.14f))
-            .border(0.9.dp, skin.accent.copy(alpha = 0.42f), SquircleShapeMedium)
-            .clickable { onOpenAiCoverStudio(state.tracksMissingMetadata.firstOrNull()?.id) }
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .testTag("for_you_ai_cover_studio_card"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        Box(
-          modifier =
-            Modifier
-              .size(40.dp)
-              .clip(RoundedCornerShape(12.dp))
-              .background(skin.accent.copy(alpha = 0.24f)),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.AutoAwesome,
-            contentDescription = if (isEn) "AI Album Cover Studio" else "AI 앨범 커버 스튜디오",
-            tint = skin.accent,
-            modifier = Modifier.size(22.dp),
-          )
-        }
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = if (isEn) "AI Album Art Studio" else "AI 앨범 커버 스튜디오",
-            style = MaterialTheme.typography.titleMedium,
-            color = TextPrimary,
-          )
-          Text(
-            text =
-              if (missingCount > 0) {
-                if (isEn) "$missingCount tracks missing artwork or tags · Sample AI preview"
-                else "커버/태그 누락 ${missingCount}곡 · 제목·아티스트 기반 샘플 생성"
-              } else {
-                if (isEn) "Generate custom covers from song title & artist tags"
-                else "곡 제목·아티스트 태그 기반 맞춤 커버 아트 생성"
-              },
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-        Icon(
-          imageVector = Icons.Rounded.ChevronRight,
-          contentDescription = null,
-          tint = TextSecondary,
-        )
-      }
-    }
-
-    // 내 즐겨 찾기 > (2-row compact horizontal columns matching _11)
-    item {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionHeaderRow(
-          title = if (isEn) "My Favorites" else "내 즐겨 찾기",
-          onHeaderClick = {
-            onOpenCollection(if (isEn) "My Favorites" else "내 즐겨 찾기", favorites, false, -1L, "favorites")
-          },
-        )
-        val pairs = favorites.chunked(2)
-        LazyRow(
-          contentPadding = PaddingValues(horizontal = 16.dp),
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          items(pairs) { columnTracks ->
-            Column(
-              modifier = Modifier.width(268.dp),
-              verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-              columnTracks.forEach { t ->
-                val idx = favorites.indexOf(t).coerceAtLeast(0)
-                Row(
-                  modifier =
-                    Modifier
-                      .fillMaxWidth()
-                      .clip(SquircleShapeMedium)
-                      .background(Color.White.copy(alpha = 0.05f))
-                      .clickable { onPlayTracks(favorites, idx, false) }
-                      .padding(8.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  SquircleArtwork(track = t, size = 48.dp, cornerRadius = 11.dp)
-                  Spacer(Modifier.width(10.dp))
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = t.title,
-                      style = MaterialTheme.typography.titleMedium,
-                      color = TextPrimary,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                      text = t.artist,
-                      style = MaterialTheme.typography.bodyMedium,
-                      color = TextSecondary,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-                  Box(
-                    modifier =
-                      Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    Icon(
-                      Icons.Rounded.PlayArrow,
-                      contentDescription = "재생",
-                      tint = TextPrimary,
-                      modifier = Modifier.size(18.dp),
-                    )
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // 최근 재생 > + 리캡 보기 pill button
-    item {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Row(
-            modifier =
-              Modifier
-                .weight(1f)
-                .clickable {
-                  onOpenCollection(if (isEn) "Recently Played" else "최근 재생", recent, false, -1L, "recent")
-                },
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = if (isEn) "Recently Played" else "최근 재생",
-              style = MaterialTheme.typography.titleLarge,
-              color = TextPrimary,
-            )
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary)
-          }
-          Box(
-            modifier =
-              Modifier
-                .clip(CircleShape)
-                .background(skin.accent.copy(alpha = 0.24f))
-                .border(0.8.dp, skin.accent.copy(alpha = 0.65f), CircleShape)
-                .clickable(onClick = onOpenRecap)
-                .padding(horizontal = 14.dp, vertical = 7.dp)
-                .testTag("view_recap_button"),
-          ) {
-            Text(
-              text = if (isEn) "View Recap" else "리캡 보기",
-              style = MaterialTheme.typography.bodyMedium,
-              fontWeight = FontWeight.SemiBold,
-              color = Color.White,
-            )
-          }
-        }
-
-        LazyRow(
-          contentPadding = PaddingValues(horizontal = 16.dp),
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          itemsIndexed(recent.take(8)) { idx, track ->
-            Column(
-              modifier =
-                Modifier
-                  .width(126.dp)
-                  .clickable { onPlayTracks(recent, idx, false) },
-            ) {
-              SquircleArtwork(track = track, size = 126.dp, cornerRadius = 16.dp)
-              Spacer(Modifier.height(6.dp))
-              Text(
-                text = track.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Text(
-                text = track.artist,
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-        }
-      }
-    }
-
-    // 최다 재생 >
-    item {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionHeaderRow(
-          title = if (isEn) "Most Played" else "최다 재생",
-          onHeaderClick = {
-            onOpenCollection(if (isEn) "Most Played" else "최다 재생", mostPlayed, true, -1L, "most_played")
-          },
-        )
-        mostPlayed.take(4).forEachIndexed { idx, track ->
-          TrackListRow(
-            track = track,
-            isActive = state.playback.currentTrack?.id == track.id,
-            showPlayCount = true,
-            onClick = { onPlayTracks(mostPlayed, idx, false) },
-            onFavoriteClick = {},
-            onMoreClick = {
-              onOpenCollection(if (isEn) "Most Played" else "최다 재생", mostPlayed, true, -1L, "most_played")
-            },
-            modifier = Modifier.padding(horizontal = 8.dp),
-          )
-        }
-      }
-    }
+    homeLayout.order.filter { it !in homeLayout.hidden }.forEach { key -> sections[key]?.invoke(this) }
   }
 }
 
@@ -2398,12 +2514,34 @@ private fun TrackContextDialog(
   onAddToPlaylist: (Long) -> Unit,
   onShare: () -> Unit,
   onGenerateAiCover: () -> Unit,
+  onEditTags: () -> Unit,
+  onOpenFolder: (() -> Unit)? = null,
+  onDelete: (() -> Unit)? = null,
 ) {
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+      ) {
+        TextButton(
+          onClick = onEditTags,
+          modifier = Modifier.fillMaxWidth().testTag("track_context_edit_tags"),
+        ) {
+          Text(if (isEn) "Edit Tags (title, artist…)" else "태그 정보 수정 (제목·가수·앨범·장르)")
+        }
+        if (onOpenFolder != null && track.folderName.isNotBlank()) {
+          TextButton(onClick = onOpenFolder, modifier = Modifier.fillMaxWidth().testTag("track_context_open_folder")) {
+            Text(if (isEn) "Go to folder (${track.folderName})" else "폴더로 이동 (${track.folderName})")
+          }
+        }
+        if (onDelete != null) {
+          TextButton(onClick = onDelete, modifier = Modifier.fillMaxWidth().testTag("track_context_delete")) {
+            Text(if (isEn) "Delete from library" else "보관함에서 삭제", color = Color(0xFFFF5A5F))
+          }
+        }
         TextButton(
           onClick = onGenerateAiCover,
           modifier = Modifier.fillMaxWidth().testTag("track_context_ai_cover"),
@@ -2712,5 +2850,298 @@ private fun CreateSmartPlaylistDialog(
         Text(if (isEn) "Cancel" else "취소")
       }
     },
+  )
+}
+
+/** 곡 태그(제목·가수·앨범·장르) 수정 창. 앱 보관함의 정보만 바꾸고 음악 파일은 건드리지 않는다. */
+@Composable
+internal fun TrackTagEditDialog(
+  track: TrackItem,
+  isEn: Boolean,
+  onDismiss: () -> Unit,
+  onSave: (title: String, artist: String, album: String, genre: String) -> Unit,
+) {
+  var title by remember(track.id) { mutableStateOf(track.title.trim()) }
+  var artist by remember(track.id) { mutableStateOf(track.artist) }
+  var album by remember(track.id) { mutableStateOf(track.album) }
+  var genre by remember(track.id) { mutableStateOf(track.genre.takeIf { it != "Unknown" }.orEmpty()) }
+  val canSave = title.isNotBlank()
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(if (isEn) "Edit Tags" else "태그 정보 수정") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(
+          Triple(if (isEn) "Title" else "제목", title) { v: String -> title = v },
+          Triple(if (isEn) "Artist" else "가수", artist) { v: String -> artist = v },
+          Triple(if (isEn) "Album" else "앨범", album) { v: String -> album = v },
+          Triple(if (isEn) "Genre" else "장르", genre) { v: String -> genre = v },
+        ).forEach { (label, value, set) ->
+          OutlinedTextField(
+            value = value,
+            onValueChange = { set(it.take(200)) },
+            label = { Text(label) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("tag_edit_" + label),
+          )
+        }
+        Text(
+          text = if (isEn) "Changes apply in this app; the music file itself is not modified." else "앱 안의 곡 정보만 바뀌고, 음악 파일은 그대로 둡니다.",
+          style = MaterialTheme.typography.labelSmall,
+          color = TextSecondary,
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(
+        enabled = canSave,
+        onClick = {
+          onSave(
+            title.trim(),
+            artist.trim().ifBlank { "Unknown Artist" },
+            album.trim().ifBlank { "Unknown Album" },
+            genre.trim().ifBlank { "Unknown" },
+          )
+        },
+      ) { Text(if (isEn) "Save" else "저장") }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text(if (isEn) "Cancel" else "취소") } },
+  )
+}
+
+
+/** 홈 화면 칸: 순서·숨김·칸별 곡 수·커버 크기를 기기에 저장한다. */
+internal data class HomeLayout(
+  val order: List<String>,
+  val hidden: Set<String>,
+  val limits: Map<String, Int> = emptyMap(), // 칸마다 보일 곡 수(0 = 기본)
+  val sizes: Map<String, Int> = emptyMap(), // 큰 커버 크기 0 작게 · 1 보통 · 2 크게
+) {
+  fun limit(key: String, def: Int = 0): Int = limits[key]?.takeIf { it > 0 } ?: def
+
+  fun cardDp(key: String): Int =
+    when (sizes[key] ?: 1) {
+      0 -> 108
+      2 -> 168
+      else -> 136
+    }
+
+  companion object {
+    val ALL = listOf("download", "featured", "import", "aicover", "favorites", "recent", "mostplayed", "added", "shuffle")
+    private val DEFAULT_HIDDEN = setOf("shuffle")
+    val LIMITED = setOf("featured", "favorites", "recent", "mostplayed", "added", "shuffle")
+    val SIZED = setOf("featured", "added", "shuffle")
+    private const val PREFS = "home_layout"
+
+    /** 처음 고를 수 있는 구성. */
+    val PRESETS: List<Pair<String, HomeLayout>> =
+      listOf(
+        "기본" to HomeLayout(ALL, DEFAULT_HIDDEN),
+        "심플" to HomeLayout(listOf("download", "recent", "favorites") + ALL.filter { it !in setOf("download", "recent", "favorites") }, ALL.toSet() - setOf("download", "recent", "favorites")),
+        "음악 중심" to HomeLayout(listOf("featured", "recent", "mostplayed", "added", "favorites") + listOf("download", "import", "aicover", "shuffle"), setOf("download", "import", "aicover", "shuffle")),
+        "탐색" to HomeLayout(listOf("download", "shuffle", "added", "featured") + ALL.filter { it !in setOf("download", "shuffle", "added", "featured") }, ALL.toSet() - setOf("download", "shuffle", "added", "featured")),
+      )
+
+    private fun parseMap(s: String?): Map<String, Int> =
+      s.orEmpty().split(',').mapNotNull { p ->
+        val kv = p.split(':')
+        if (kv.size == 2 && kv[0] in ALL) kv[1].toIntOrNull()?.let { kv[0] to it } else null
+      }.toMap()
+
+    fun load(ctx: android.content.Context): HomeLayout {
+      val p = ctx.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+      val saved = p.getString("order", null)?.split(',')?.filter { it in ALL }.orEmpty()
+      val known = p.getString("known", null)?.split(',')?.toSet() ?: saved.toSet()
+      val fresh = ALL.filter { it !in saved }
+      // 새로 생긴 칸: 받기는 맨 위, 나머지는 맨 아래
+      val order = if (saved.isEmpty()) ALL else fresh.filter { it == "download" } + saved + fresh.filter { it != "download" }
+      val hiddenSaved = p.getString("hidden", "")!!.split(',').filter { it in ALL }.toSet()
+      val hidden = hiddenSaved + fresh.filter { it !in known && it in DEFAULT_HIDDEN }
+      return HomeLayout(order, hidden, parseMap(p.getString("limits", null)), parseMap(p.getString("sizes", null)))
+    }
+
+    fun save(ctx: android.content.Context, l: HomeLayout) {
+      ctx.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit()
+        .putString("order", l.order.joinToString(","))
+        .putString("hidden", l.hidden.joinToString(","))
+        .putString("known", ALL.joinToString(","))
+        .putString("limits", l.limits.entries.joinToString(",") { "${it.key}:${it.value}" })
+        .putString("sizes", l.sizes.entries.joinToString(",") { "${it.key}:${it.value}" })
+        .apply()
+    }
+
+    fun label(key: String, isEn: Boolean): String =
+      when (key) {
+        "download" -> if (isEn) "Download search bar" else "다운로드 (검색창)"
+        "featured" -> if (isEn) "Featured carousel" else "추천 곡 (큰 커버)"
+        "import" -> if (isEn) "Add music buttons" else "음악 추가 단추"
+        "aicover" -> if (isEn) "AI cover studio" else "AI 앨범 커버 스튜디오"
+        "favorites" -> if (isEn) "My favorites" else "내 즐겨 찾기"
+        "recent" -> if (isEn) "Recently played" else "최근 재생"
+        "added" -> if (isEn) "Recently added" else "최근 추가"
+        "shuffle" -> if (isEn) "Shuffle picks" else "무작위 추천"
+        else -> if (isEn) "Most played" else "최다 재생"
+      }
+  }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun CoverStrip(
+  title: String,
+  tracks: List<TrackItem>,
+  cardDp: Int,
+  onPlayTracks: (List<TrackItem>, Int, Boolean) -> Unit,
+  onMoreClick: (TrackItem) -> Unit,
+) {
+  if (tracks.isEmpty()) return
+  Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    SectionHeaderRow(title = title, onHeaderClick = {})
+    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+      itemsIndexed(tracks, key = { _, t -> t.id }) { idx, t ->
+        Column(
+          modifier =
+            Modifier
+              .width(cardDp.dp)
+              .combinedClickable(onLongClick = { onMoreClick(t) }) { onPlayTracks(tracks, idx, false) },
+        ) {
+          SquircleArtwork(track = t, size = cardDp.dp, cornerRadius = 18.dp)
+          Spacer(Modifier.height(8.dp))
+          Text(t.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(t.artist, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun HomeLayoutDialog(
+  layout: HomeLayout,
+  isEn: Boolean,
+  onDismiss: () -> Unit,
+  onSave: (HomeLayout) -> Unit,
+) {
+  var order by remember { mutableStateOf(layout.order) }
+  var hidden by remember { mutableStateOf(layout.hidden) }
+  var limits by remember { mutableStateOf(layout.limits) }
+  var sizes by remember { mutableStateOf(layout.sizes) }
+  var picked by remember { mutableStateOf<String?>(null) }
+  var dragKey by remember { mutableStateOf<String?>(null) }
+  var dragDy by remember { mutableStateOf(0f) }
+  val rowPx = with(androidx.compose.ui.platform.LocalDensity.current) { 52.dp.toPx() }
+  val accent = LocalMacAmpSkin.current.accent
+
+  @Composable
+  fun Pill(text: String, on: Boolean, onClick: () -> Unit) {
+    Text(
+      text,
+      color = if (on) Color.White else TextSecondary,
+      style = MaterialTheme.typography.bodyMedium,
+      modifier = Modifier.clip(CircleShape).background(if (on) accent else Color.White.copy(alpha = 0.10f)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
+    )
+  }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(if (isEn) "Customize Home" else "홈 편집") },
+    text = {
+      Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Text(
+          if (isEn) "Drag the handle to reorder. Tap a name to set its size and count." else "오른쪽 손잡이를 끌어 순서를 바꾸고, 이름을 누르면 곡 수·커버 크기를 정합니다.",
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 8.dp).horizontalScroll(rememberScrollState())) {
+          HomeLayout.PRESETS.forEach { (name, p) ->
+            Pill(name, false) {
+              order = p.order; hidden = p.hidden; limits = emptyMap(); sizes = emptyMap(); picked = null
+            }
+          }
+        }
+        order.forEachIndexed { i, key ->
+          val dragging = dragKey == key
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .zIndex(if (dragging) 1f else 0f)
+                .graphicsLayer { translationY = if (dragging) dragDy else 0f }
+                .background(if (dragging) Color.White.copy(alpha = 0.12f) else if (picked == key) accent.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(10.dp)),
+          ) {
+            androidx.compose.material3.Checkbox(
+              checked = key !in hidden,
+              onCheckedChange = { on -> hidden = if (on) hidden - key else hidden + key },
+            )
+            Text(
+              HomeLayout.label(key, isEn),
+              modifier = Modifier.weight(1f).clickable { picked = if (picked == key) null else key },
+              maxLines = 2,
+            )
+            Icon(
+              Icons.Rounded.DragHandle,
+              contentDescription = if (isEn) "Drag to reorder" else "끌어서 순서 바꾸기",
+              tint = TextSecondary,
+              modifier =
+                Modifier
+                  .size(44.dp)
+                  .padding(10.dp)
+                  .pointerInput(key) {
+                    detectDragGestures(
+                      onDragStart = { dragKey = key; dragDy = 0f },
+                      onDragEnd = { dragKey = null; dragDy = 0f },
+                      onDragCancel = { dragKey = null; dragDy = 0f },
+                    ) { change, d ->
+                      change.consume()
+                      dragDy += d.y
+                      val idx = order.indexOf(key)
+                      if (dragDy > rowPx * 0.5f && idx < order.size - 1) {
+                        order = order.toMutableList().apply { add(idx + 1, removeAt(idx)) }
+                        dragDy -= rowPx
+                      } else if (dragDy < -rowPx * 0.5f && idx > 0) {
+                        order = order.toMutableList().apply { add(idx - 1, removeAt(idx)) }
+                        dragDy += rowPx
+                      }
+                    }
+                  },
+            )
+          }
+        }
+        picked?.let { key ->
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.07f)).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(HomeLayout.label(key, isEn), fontWeight = FontWeight.SemiBold)
+            if (key in HomeLayout.LIMITED) {
+              Text(if (isEn) "Items" else "보일 곡 수", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0 to (if (isEn) "Default" else "기본"), 5 to "5", 10 to "10", 20 to "20", 40 to "40").forEach { (n, label) ->
+                  Pill(label, (limits[key] ?: 0) == n) { limits = if (n == 0) limits - key else limits + (key to n) }
+                }
+              }
+            }
+            if (key in HomeLayout.SIZED) {
+              Text(if (isEn) "Cover size" else "커버 크기", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0 to (if (isEn) "Small" else "작게"), 1 to (if (isEn) "Medium" else "보통"), 2 to (if (isEn) "Large" else "크게")).forEach { (n, label) ->
+                  Pill(label, (sizes[key] ?: 1) == n) { sizes = if (n == 1) sizes - key else sizes + (key to n) }
+                }
+              }
+            }
+            if (key !in HomeLayout.LIMITED && key !in HomeLayout.SIZED) {
+              Text(if (isEn) "No extra options." else "이 칸은 켜고 끄기와 순서만 바꿀 수 있습니다.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            }
+          }
+        }
+        TextButton(onClick = {
+          order = HomeLayout.ALL; hidden = HomeLayout.PRESETS[0].second.hidden; limits = emptyMap(); sizes = emptyMap(); picked = null
+        }) { Text(if (isEn) "Reset" else "처음대로") }
+      }
+    },
+    confirmButton = { TextButton(onClick = { onSave(HomeLayout(order, hidden, limits, sizes)) }) { Text(if (isEn) "Save" else "저장") } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text(if (isEn) "Cancel" else "취소") } },
   )
 }

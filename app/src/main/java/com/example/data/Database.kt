@@ -161,6 +161,9 @@ interface TrackDao {
   @Query("UPDATE tracks SET genre = :genre WHERE id = :id AND (genre = 'Unknown' OR genre = '')")
   suspend fun updateGenreIfUnknown(id: String, genre: String)
 
+  @Query("UPDATE tracks SET uriString = :uriString WHERE id = :trackId")
+  suspend fun updateTrackUri(trackId: String, uriString: String)
+
   @Query("UPDATE tracks SET artworkUri = :artworkUri, isAiGeneratedArt = :isAiGenerated WHERE id = :trackId")
   suspend fun updateTrackArtwork(trackId: String, artworkUri: String?, isAiGenerated: Boolean)
 
@@ -217,6 +220,9 @@ interface LibraryDao {
   @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY sortOrder ASC")
   suspend fun getPlaylistRefsSnapshot(playlistId: Long): List<PlaylistTrackCrossRef>
 
+  @Query("SELECT id FROM playlists")
+  suspend fun getPlaylistIds(): List<Long>
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertPlaylist(playlist: PlaylistEntity): Long
 
@@ -260,6 +266,9 @@ interface LibraryDao {
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertOtaThemes(themes: List<OtaThemeEntity>)
+
+  @Query("DELETE FROM ota_themes WHERE id = :id")
+  suspend fun deleteOtaTheme(id: String)
 
   @Query("SELECT * FROM ota_presets")
   fun observeOtaPresets(): Flow<List<OtaPresetEntity>>

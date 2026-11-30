@@ -10,7 +10,7 @@ enum class LanguageMode(val code: String, val displayName: String) {
 }
 
 enum class LibraryTab(val labelKo: String, val labelEn: String) {
-  FOR_YOU("나를 위한", "For You"),
+  FOR_YOU("홈", "Home"),
   SONGS("노래", "Songs"),
   PLAYLISTS("플레이리스트", "Playlists"),
   FOLDERS("폴더", "Folders"),
@@ -366,6 +366,8 @@ data class SkinThemeModel(
   val swatchEndHex: String,
   val accentHex: String,
   val isOta: Boolean = false,
+  // 내 사진 테마: 앱 안에 복사해 둔 배경 사진 경로(없으면 색만)
+  val photoPath: String? = null,
 )
 
 @Serializable
@@ -383,7 +385,7 @@ data class ObsidianManifest(
   val minAppVersion: String = "1.0.0",
   val bundleVersion: String = "2026.11.2",
   val description: String = "",
-  val author: String = "Produced By 김기범",
+  val author: String = "Hera Audio Lab",
   val isDesktopOnly: Boolean = false,
   val rustCore: RustCoreMeta = RustCoreMeta(),
   val otaFeedUrl: String = "",
@@ -493,6 +495,10 @@ data class BackupSnapshot(
   val favoriteTrackIds: List<String>,
   val playCounts: Map<String, Int>,
   val playlists: Map<String, List<String>>,
+  /** 사용자가 만든 테마(2026-11-29부터). 예전 백업엔 없으므로 기본값 빈 목록 */
+  val customThemes: List<SkinThemeModel> = emptyList(),
+  /** 재생목록 순서(이름 목록). 예전 백업엔 없음 */
+  val playlistOrder: List<String> = emptyList(),
 )
 
 object BuiltinCatalog {
@@ -514,5 +520,15 @@ object BuiltinCatalog {
       SkinThemeModel("amber", "앰버 튜브", "Amber Tube", "#452208", "#0E0A07", "#D97706", "#582707", "#F59E0B"),
       SkinThemeModel("graphite", "그래파이트 실버", "Graphite Silver", "#2C303A", "#0A0B0E", "#94A3B8", "#334155", "#E2E8F0"),
       SkinThemeModel("emerald", "에메랄드 포레스트", "Emerald Forest", "#0E3B1D", "#080D0A", "#22C55E", "#14532D", "#4ADE80"),
+      SkinThemeModel("midnight", "미드나잇 블랙", "Midnight Black", "#1A1A1F", "#000000", "#3F3F46", "#09090B", "#FAFAFA"),
+      SkinThemeModel("rose_gold", "로즈 골드", "Rose Gold", "#4A2A2E", "#0F0A0B", "#E8A598", "#5C3236", "#F4B8A8"),
+      SkinThemeModel("sunset", "선셋 오렌지", "Sunset Orange", "#4A1E0B", "#0E0805", "#F97316", "#7C2D12", "#FB923C"),
+      SkinThemeModel("mint", "민트 프레시", "Mint Fresh", "#0B3B33", "#06100E", "#34D399", "#065F46", "#6EE7B7"),
+      SkinThemeModel("lavender", "라벤더 드림", "Lavender Dream", "#2E2350", "#0B0912", "#A78BFA", "#4C1D95", "#C4B5FD"),
+      SkinThemeModel("navy_gold", "네이비 골드", "Navy Gold", "#0F1B3D", "#05080F", "#CA8A04", "#1E3A8A", "#FACC15"),
+      SkinThemeModel("cherry", "체리 블라썸", "Cherry Blossom", "#4A1D2E", "#0F070B", "#F9A8D4", "#831843", "#F472B6"),
+      SkinThemeModel("sky", "스카이 블루", "Sky Blue", "#0C3554", "#050C14", "#38BDF8", "#075985", "#7DD3FC"),
+      SkinThemeModel("cyber", "네온 사이버", "Neon Cyber", "#1B0B3A", "#05030C", "#22D3EE", "#701A75", "#E879F9"),
+      SkinThemeModel("forest_moss", "포레스트 모스", "Forest Moss", "#253018", "#0A0D07", "#84CC16", "#365314", "#A3E635"),
     )
 }

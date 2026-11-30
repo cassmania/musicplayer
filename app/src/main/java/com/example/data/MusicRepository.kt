@@ -425,7 +425,58 @@ class MusicRepository(
         val safeId = trackId.replace(Regex("[^A-Za-z0-9_-]"), "_")
         coversDir.listFiles { file -> file.name.startsWith("${safeId}_") }?.forEach { it.delete() }
       }
-      trackDao.updateTrackArtwork(trackId = trackId, artworkUri = null, isAiGenerated = false)
+      val track = trackDao.getAllTracksSnapshot().firstOrNull { it.id == trackId }
+      trackDao.updateTrackArtwork(
+        trackId = trackId,
+        artworkUri = track?.let { originalArtworkUri(it.id, Uri.parse(it.uriString)) },
+        isAiGenerated = false,
+      )
+    }
+
+  /** 원본 앨범 커버: files/track-artwork/<hash>.jpg, 없으면 음악 파일에 박힌 그림을 꺼내 저장한다. */
+  private fun originalArtworkUri(trackId: String, audioUri: Uri, extracted: ByteArray? = null): String? {
+    val dir = File(context.filesDir, "track-artwork").apply { if (!exists()) mkdirs() }
+    val key = trackId.removePrefix("uri_")
+    val jpg = File(dir, "$key.jpg")
+    if (jpg.length() > 0L) return Uri.fromFile(jpg).toString()
+    val none = File(dir, "$key.none")
+    if (extracted == null && none.exists()) return null
+    val bytes =
+      extracted ?: run {
+        val r = MediaMetadataRetriever()
+        try {
+          r.setDataSource(context, audioUri)
+          r.embeddedPicture
+        } catch (_: Throwable) {
+          null
+        } finally {
+          runCatching { r.release() }
+        }
+      }
+    if (bytes == null || bytes.isEmpty()) {
+      runCatching { none.createNewFile() }
+      return null
+    }
+    jpg.writeBytes(bytes)
+    return Uri.fromFile(jpg).toString()
+  }
+
+  /** 커버가 비었거나 AI 샘플인 곡을 원본 커버로 되돌린다. 바뀐 곡 수를 돌려준다. */
+  suspend fun restoreOriginalArtwork(): Int =
+    withContext(Dispatchers.IO) {
+      var restored = 0
+      trackDao.getAllTracksSnapshot()
+        .filter { it.artworkUri.isNullOrBlank() || it.isAiGeneratedArt }
+        .forEach { t ->
+          if (!t.uriString.startsWith("content://") && !t.uriString.startsWith("file://")) return@forEach
+          val original = originalArtworkUri(t.id, Uri.parse(t.uriString))
+          if (original != null || t.isAiGeneratedArt) {
+            trackDao.updateTrackArtwork(t.id, original, isAiGenerated = false)
+            restored++
+          }
+        }
+      File(context.filesDir, "ai_covers").deleteRecursively()
+      restored
     }
 
   suspend fun updateTrackTags(
@@ -487,7 +538,9 @@ class MusicRepository(
       val existingRefs = libraryDao.getPlaylistRefsSnapshot(playlistId)
       val existingIds = existingRefs.mapTo(mutableSetOf()) { it.trackId }
       var nextSortOrder = (existingRefs.maxOfOrNull { it.sortOrder } ?: -1) + 1
-      val toAddIds = trackIds.distinct().filter { it !in existingIds }
+      val dupe = DuplicateGuard(trackDao.getAllTracksSnapshot())
+      existingIds.forEach(dupe::seen)
+      val toAddIds = trackIds.distinct().filter { it !in existingIds && dupe.accept(it) }
       if (toAddIds.isNotEmpty()) {
         val refs =
           toAddIds.map { trackId ->
@@ -577,22 +630,134 @@ class MusicRepository(
         }
       trackDao.insertTracksIgnore(markedEntities)
       addTracksToPlaylist(playlistId, markedEntities.map { it.id })
-      markedEntities.size
     }
 
   private fun extractEntitiesFromUris(uris: List<Uri>, folderLabel: String): List<TrackEntity> {
     val entities = mutableListOf<TrackEntity>()
-    uris.forEach { uri ->
-      runCatching {
-        context.contentResolver.takePersistableUriPermission(
-          uri,
-          Intent.FLAG_GRANT_READ_URI_PERMISSION,
-        )
-      }
+    val trees = heldTreeUris()
+    uris.forEach { picked ->
+      // 이미 허용된 폴더 안의 파일이면 폴더 기준 주소를 쓴다. 파일마다 권한을 잡으면 앱당 512개 한도를
+      // 넘어 오래된 폴더 권한이 지워지고, 그 폴더의 곡이 모두 재생되지 않는다.
+      val uri =
+        toTreeUri(picked, trees) ?: picked.also {
+          runCatching {
+            context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          }
+        }
       extractAudioMetadata(uri, folderLabel)?.let { entities.add(it) }
     }
     return entities
   }
+
+  private fun heldTreeUris(): List<Uri> =
+    context.contentResolver.persistedUriPermissions
+      .filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }
+      .map { it.uri }
+
+  private fun toTreeUri(uri: Uri, trees: List<Uri>): Uri? {
+    if (uri.scheme != "content" || DocumentsContract.isTreeUri(uri)) return null
+    val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+    val tree =
+      trees.firstOrNull { t ->
+        val root = DocumentsContract.getTreeDocumentId(t)
+        t.authority == uri.authority && (docId == root || docId.startsWith("$root/"))
+      } ?: return null
+    return DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+  }
+
+  /**
+   * 저장소 권한 정리: 허용된 폴더 안의 낱개 파일 주소를 폴더 기준으로 바꾸고 낱개 권한을 돌려준다.
+   * 권한이 없어 재생할 수 없는 폴더가 있으면 그 폴더 주소를 돌려준다(다시 허용받을 곳).
+   */
+  suspend fun repairStorageAccess(): Uri? =
+    withContext(Dispatchers.IO) {
+      val resolver = context.contentResolver
+      val trees = heldTreeUris()
+      val heldStrings = resolver.persistedUriPermissions.mapTo(mutableSetOf()) { it.uri.toString() }
+      val tracks = trackDao.getAllTracksSnapshot()
+      tracks.forEach { t ->
+        val u = Uri.parse(t.uriString)
+        val converted = toTreeUri(u, trees) ?: return@forEach
+        trackDao.updateTrackUri(t.id, converted.toString())
+        if (t.uriString in heldStrings) {
+          runCatching { resolver.releasePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+      }
+      val treeStrings = trees.mapTo(mutableSetOf()) { it.toString() }
+      tracks.asSequence()
+        .map { Uri.parse(it.uriString) }
+        .filter { it.scheme == "content" && DocumentsContract.isTreeUri(it) }
+        .mapNotNull { u ->
+          runCatching { DocumentsContract.buildTreeDocumentUri(u.authority, DocumentsContract.getTreeDocumentId(u)) }
+            .getOrNull()
+        }
+        .filter { it.toString() !in treeStrings }
+        .groupingBy { it }
+        .eachCount()
+        .maxByOrNull { it.value } // 곡이 가장 많은 폴더부터 다시 허용받는다
+        ?.key
+    }
+
+  /**
+   * 보관함의 중복 곡 정리: 같은 파일이거나 제목·가수가 같고 길이 차가 3초 미만이면 하나만 남긴다.
+   * 남길 곡은 즐겨찾기 → 재생 횟수 → 먼저 들어온 순. 재생목록·즐겨찾기는 남긴 곡으로 옮긴다.
+   * 음악 파일은 지우지 않는다(앱 보관함에서만 뺀다). 뺀 곡 수를 돌려준다.
+   */
+  suspend fun removeDuplicateTracks(): Int =
+    withContext(Dispatchers.IO) {
+      val all =
+        trackDao.getAllTracksSnapshot()
+          .sortedWith(compareByDescending<TrackEntity> { it.isFavorite }.thenByDescending { it.playCount }.thenBy { it.dateAdded })
+      val byDoc = mutableMapOf<String, String>()
+      val bySong = mutableMapOf<String, MutableList<Pair<Long, String>>>()
+      val keeperOf = mutableMapOf<String, String>() // 뺄 곡 → 남길 곡
+      all.forEach { t ->
+        val doc = runCatching { DocumentsContract.getDocumentId(Uri.parse(t.uriString)) }.getOrNull() ?: t.uriString
+        val song = t.title.trim().lowercase() + "|" + t.artist.trim().lowercase()
+        val keeper =
+          byDoc[doc] ?: bySong[song]?.firstOrNull { kotlin.math.abs(it.first - t.durationMs) < 3_000L }?.second
+        if (keeper != null) {
+          keeperOf[t.id] = keeper
+        } else {
+          byDoc[doc] = t.id
+          bySong.getOrPut(song) { mutableListOf() }.add(t.durationMs to t.id)
+        }
+      }
+      if (keeperOf.isEmpty()) return@withContext 0
+      val favDupes = all.filter { it.isFavorite && it.id in keeperOf }.map { keeperOf.getValue(it.id) }
+      if (favDupes.isNotEmpty()) trackDao.setTracksFavorite(favDupes.distinct(), true)
+      libraryDao.getPlaylistIds().forEach { pid ->
+        val refs = libraryDao.getPlaylistRefsSnapshot(pid).sortedBy { it.sortOrder }
+        if (refs.none { it.trackId in keeperOf }) return@forEach
+        val ids = refs.map { keeperOf[it.trackId] ?: it.trackId }.distinct()
+        libraryDao.replacePlaylistTracks(
+          pid,
+          ids.mapIndexed { i, id -> PlaylistTrackCrossRef(playlistId = pid, trackId = id, sortOrder = i) },
+        )
+      }
+      trackDao.deleteTracksByIds(keeperOf.keys.toList())
+      keeperOf.size
+    }
+
+  /** 플레이리스트마다 먼저 들어간 곡만 남기고 중복 곡을 뺀다. 뺀 곡 수를 돌려준다. */
+  suspend fun removeDuplicatePlaylistTracks(): Int =
+    withContext(Dispatchers.IO) {
+      val all = trackDao.getAllTracksSnapshot()
+      var removed = 0
+      libraryDao.getPlaylistIds().forEach { pid ->
+        val guard = DuplicateGuard(all)
+        val dupes =
+          libraryDao.getPlaylistRefsSnapshot(pid)
+            .sortedBy { it.sortOrder }
+            .map { it.trackId }
+            .filterNot(guard::accept)
+        if (dupes.isNotEmpty()) {
+          removeTracksFromPlaylist(pid, dupes)
+          removed += dupes.size
+        }
+      }
+      removed
+    }
 
   suspend fun scanVaultTree(treeUri: Uri): Int =
     withContext(Dispatchers.IO) {
@@ -610,6 +775,23 @@ class MusicRepository(
         trackDao.insertTracksIgnore(found)
       }
       found.size
+    }
+
+  /** 고른 폴더(하위 폴더 포함)의 음악을 보관함과 플레이리스트에 함께 넣는다. */
+  suspend fun importTreeToPlaylist(treeUri: Uri, playlistId: Long): Int =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      val playlist = libraryDao.getPlaylistById(playlistId) ?: return@withContext 0
+      val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+      val folderName = rootDocId.substringAfterLast('/').substringAfterLast(':').ifBlank { playlist.name }
+      val found = mutableListOf<TrackEntity>()
+      scanDocumentTreeRecursive(treeUri, rootDocId, folderName, found, depth = 0)
+      if (found.isEmpty()) return@withContext 0
+      val ids = found.map { it.id }
+      trackDao.insertTracksIgnore(found)
+      addTracksToPlaylist(playlistId, ids)
     }
 
   private fun scanDocumentTreeRecursive(
@@ -804,28 +986,144 @@ class MusicRepository(
       eqPresetDao.deleteUserPreset(presetId)
     }
 
+  /** 백업 내용 만들기: 설정·즐겨찾기·재생 횟수·재생목록(순서 그대로)·직접 만든 테마. */
+  private suspend fun buildBackup(settings: PlayerSettings): Pair<String, String> {
+    val tracks = trackDao.getAllTracksSnapshot()
+    val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+    val playlists =
+      libraryDao.getPlaylistIds().mapNotNull { pid ->
+        val p = libraryDao.getPlaylistById(pid) ?: return@mapNotNull null
+        p.name to libraryDao.getPlaylistRefsSnapshot(pid).sortedBy { it.sortOrder }.map { it.trackId }
+      }
+    val customThemes = libraryDao.observeOtaThemes().first().filter { it.id.startsWith(CUSTOM_THEME_PREFIX) }.map { it.toSkin() }
+    val snapshot =
+      BackupSnapshot(
+        exportedAt = now,
+        appVersion = "1.3.0",
+        activeSkinId = settings.activeSkinId,
+        activeEqPresetId = settings.activeEqPresetId,
+        eqEnabled = settings.eqEnabled,
+        is10BandMode = settings.is10BandMode,
+        customBands10 = settings.customBands10,
+        reverbIndex = settings.reverbIndex,
+        bassBoost = settings.bassBoost,
+        virtualizer = settings.virtualizer,
+        favoriteTrackIds = tracks.filter { it.isFavorite }.map { it.id },
+        playCounts = tracks.filter { it.playCount > 0 }.associate { it.id to it.playCount },
+        playlists = playlists.toMap(),
+        customThemes = customThemes,
+        playlistOrder = playlists.map { it.first },
+      )
+    return now to json.encodeToString(snapshot)
+  }
+
+  /** 이메일·PC로 보낼 백업 파일을 앱 캐시에 만든다(공유 후 다음 백업 때 덮어씀). */
+  suspend fun writeBackupForShare(settings: PlayerSettings): File =
+    withContext(Dispatchers.IO) {
+      val (now, text) = buildBackup(settings)
+      val dir = File(context.cacheDir, "backup").apply { mkdirs() }
+      dir.listFiles()?.forEach { it.delete() }
+      val stamp = now.replace(":", "").replace(" ", "_")
+      val file = File(dir, "hera_music_backup_$stamp.json")
+      file.writeText(text, Charsets.UTF_8)
+      settingsStore.setLastBackupTimestamp(now)
+      file
+    }
+
+  // 내 사진 테마의 사진 경로: DB 칸을 늘리지 않으려고 테마 id 별로 따로 적어 둔다
+  private val themePhotos by lazy { context.getSharedPreferences("theme_photos", Context.MODE_PRIVATE) }
+
+  // 사진 경로는 앱 전용 theme-photos 폴더 안일 때만 믿는다(백업 파일로 다른 파일을 지우게 하는 것 방지)
+  private fun themePhotoOrNull(path: String?): String? =
+    path?.takeIf {
+      runCatching {
+        java.io.File(it).canonicalFile.startsWith(java.io.File(context.filesDir, "theme-photos").canonicalFile)
+      }.getOrDefault(false)
+    }
+
+  private fun OtaThemeEntity.toSkin() =
+    SkinThemeModel(
+      id, nameKo, nameEn, topGradientHex, bottomGradientHex, swatchStartHex, swatchEndHex, accentHex, isOta = true,
+      photoPath = themePhotoOrNull(themePhotos.getString(id, null))?.takeIf { java.io.File(it).exists() },
+    )
+
+  suspend fun saveCustomTheme(skin: SkinThemeModel) =
+    withContext(Dispatchers.IO) {
+      val photo = themePhotoOrNull(skin.photoPath)
+      val old = themePhotoOrNull(themePhotos.getString(skin.id, null))
+      if (old != null && old != photo) java.io.File(old).delete()
+      themePhotos.edit().apply { if (photo != null) putString(skin.id, photo) else remove(skin.id) }.commit()
+      libraryDao.upsertOtaThemes(
+        listOf(
+          OtaThemeEntity(
+            id = skin.id,
+            nameKo = skin.nameKo,
+            nameEn = skin.nameEn,
+            topGradientHex = skin.topGradientHex,
+            bottomGradientHex = skin.bottomGradientHex,
+            swatchStartHex = skin.swatchStartHex,
+            swatchEndHex = skin.swatchEndHex,
+            accentHex = skin.accentHex,
+          ),
+        ),
+      )
+    }
+
+  /** 결과: 0=그대로, 1=고침, 2=못 찾음(제목만 정리), 3=실패 */
+  suspend fun autoTagTrack(trackId: String, replaceCover: Boolean): Int =
+    withContext(Dispatchers.IO) {
+      val t = trackDao.getAllTracksSnapshot().firstOrNull { it.id == trackId } ?: return@withContext 3
+      val (guessArtist, title) = AutoTag.cleanTitle(t.title)
+      val known = t.artist.takeIf { it.isNotBlank() && !TrackMetadataInspectorShim.isPlaceholder(it) }
+      val artist = known ?: guessArtist
+      val found =
+        try {
+          AutoTag.lookup(title, artist)
+        } catch (e: AutoTag.RateLimited) {
+          kotlinx.coroutines.delay(60_000)
+          runCatching { AutoTag.lookup(title, artist) }.getOrNull()
+        } catch (e: Exception) {
+          return@withContext 3
+        }
+      val newTitle = found?.title ?: title
+      val newArtist = found?.artist ?: (artist ?: t.artist)
+      val newAlbum = found?.album?.takeIf { it.isNotBlank() } ?: t.album
+      val newGenre = found?.genre?.takeIf { it.isNotBlank() } ?: t.genre
+      var changed = false
+      if (newTitle != t.title || newArtist != t.artist || newAlbum != t.album || newGenre != t.genre) {
+        trackDao.updateTrackMetadata(t.id, newTitle, newArtist, newAlbum, newGenre)
+        changed = true
+      }
+      if (found != null && (replaceCover || t.artworkUri.isNullOrBlank() || t.isAiGeneratedArt)) {
+        AutoTag.download(found.artworkUrl)?.let { bytes ->
+          val dir = File(context.filesDir, "track-artwork").apply { mkdirs() }
+          val f = File(dir, t.id.removePrefix("uri_") + ".jpg")
+          f.writeBytes(bytes)
+          // 같은 경로라 화면이 새 그림을 다시 읽게 주소 끝에 버전 표시
+          trackDao.updateTrackArtwork(t.id, Uri.fromFile(f).toString() + "?v=" + System.currentTimeMillis(), isAiGenerated = false)
+          changed = true
+        }
+      }
+      when {
+        found == null && changed -> 2
+        found == null -> 2
+        changed -> 1
+        else -> 0
+      }
+    }
+
+  suspend fun deleteCustomTheme(id: String) =
+    withContext(Dispatchers.IO) {
+      themePhotoOrNull(themePhotos.getString(id, null))?.let { java.io.File(it).delete() }
+      themePhotos.edit().remove(id).commit()
+      libraryDao.deleteOtaTheme(id)
+    }
+
   suspend fun exportBackupToUri(uri: Uri, settings: PlayerSettings): String =
     withContext(Dispatchers.IO) {
-      val tracks = trackDao.getAllTracksSnapshot()
-      val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-      val snapshot =
-        BackupSnapshot(
-          exportedAt = now,
-          appVersion = "1.2.0",
-          activeSkinId = settings.activeSkinId,
-          activeEqPresetId = settings.activeEqPresetId,
-          eqEnabled = settings.eqEnabled,
-          is10BandMode = settings.is10BandMode,
-          customBands10 = settings.customBands10,
-          reverbIndex = settings.reverbIndex,
-          bassBoost = settings.bassBoost,
-          virtualizer = settings.virtualizer,
-          favoriteTrackIds = tracks.filter { it.isFavorite }.map { it.id },
-          playCounts = tracks.associate { it.id to it.playCount },
-          playlists = emptyMap(),
-        )
+      val (now, text) = buildBackup(settings)
       context.contentResolver.openOutputStream(uri)?.use { stream ->
-        stream.write(json.encodeToString(snapshot).toByteArray(Charsets.UTF_8))
+        stream.write(text.toByteArray(Charsets.UTF_8))
       }
       settingsStore.setLastBackupTimestamp(now)
       now
@@ -851,6 +1149,15 @@ class MusicRepository(
       )
       snapshot.favoriteTrackIds.forEach { trackDao.setFavorite(it, true) }
       snapshot.playCounts.forEach { (id, count) -> trackDao.setPlayCount(id, count) }
+      // 재생목록: 이름이 같으면 그 목록을 백업 순서로 바꾸고, 없으면 만든다(이 폰에 있는 곡만)
+      val known = trackDao.getAllTracksSnapshot().mapTo(mutableSetOf()) { it.id }
+      val names = snapshot.playlistOrder.ifEmpty { snapshot.playlists.keys.toList() }
+      names.forEach { name ->
+        val ids = snapshot.playlists[name].orEmpty().filter { it in known }.distinct()
+        val pid = libraryDao.getPlaylistByName(name)?.id ?: libraryDao.insertPlaylist(PlaylistEntity(name = name))
+        libraryDao.replacePlaylistTracks(pid, ids.mapIndexed { i, id -> PlaylistTrackCrossRef(playlistId = pid, trackId = id, sortOrder = i) })
+      }
+      snapshot.customThemes.forEach { saveCustomTheme(it) }
       settingsStore.setLastBackupTimestamp(snapshot.exportedAt)
       true
     }
@@ -881,6 +1188,7 @@ class MusicRepository(
         retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
           ?: 180_000L
       val id = "uri_${uri.toString().hashCode()}"
+      val artwork = originalArtworkUri(id, uri, retriever.embeddedPicture)
       val artChoice =
         when (kotlin.math.abs(id.hashCode()) % 3) {
           0 -> R.drawable.img_album_midnight
@@ -898,6 +1206,7 @@ class MusicRepository(
         durationMs = duration,
         dateAdded = System.currentTimeMillis(),
         fallbackArtRes = artChoice,
+        artworkUri = artwork,
       )
     } catch (_: Throwable) {
       null
@@ -960,4 +1269,43 @@ class MusicRepository(
       updatedAt = updatedAt,
     )
   }
+}
+
+/**
+ * 같은 곡 판정: 같은 문서(파일 주소 형식이 달라도 같은 파일)이거나, 제목·가수가 같고 길이 차이가 3초 미만.
+ */
+internal class DuplicateGuard(tracks: List<TrackEntity>) {
+  private val byId = tracks.associateBy { it.id }
+  private val docs = mutableSetOf<String>()
+  private val songs = mutableMapOf<String, MutableList<Long>>()
+
+  private fun docKey(t: TrackEntity): String? =
+    runCatching { DocumentsContract.getDocumentId(Uri.parse(t.uriString)) }.getOrNull()
+      ?: t.uriString.takeIf { it.isNotBlank() }
+
+  private fun songKey(t: TrackEntity) = t.title.trim().lowercase() + "|" + t.artist.trim().lowercase()
+
+  fun seen(id: String) {
+    val t = byId[id] ?: return
+    docKey(t)?.let(docs::add)
+    songs.getOrPut(songKey(t)) { mutableListOf() }.add(t.durationMs)
+  }
+
+  /** 처음 보는 곡이면 기억하고 true, 중복이면 false. */
+  fun accept(id: String): Boolean {
+    val t = byId[id] ?: return true
+    val doc = docKey(t)
+    if (doc != null && doc in docs) return false
+    if (songs[songKey(t)]?.any { kotlin.math.abs(it - t.durationMs) < 3_000L } == true) return false
+    seen(id)
+    return true
+  }
+}
+
+/** 사용자가 만든 테마 ID 앞머리(OTA 테마와 구분) */
+const val CUSTOM_THEME_PREFIX = "custom_"
+
+/** 가수 이름이 '모름' 표시인지(태그 자동 수정용) */
+internal object TrackMetadataInspectorShim {
+  fun isPlaceholder(v: String): Boolean = com.example.ai.TrackMetadataInspector.isPlaceholderTag(v) || v == "알 수 없는 가수"
 }

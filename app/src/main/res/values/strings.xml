@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">Coupang Music Player</string>
+    <string name="widget_desc">Now playing with playback controls</string>
+    <string name="widget_idle_title">Hera Music Player</string>
+    <string name="widget_idle_artist">Tap to play music</string>
+    <string name="widget_prev">Previous</string>
+    <string name="widget_next">Next</string>
+    <string name="widget_toggle">Play</string>
+    <string name="widget_pause">Pause</string>
+    <string name="widget_art_desc">Album art, tap to open app</string>
 </resources>

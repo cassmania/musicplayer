@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">쿠팡 뮤직 플레이어</string>
+    <string name="widget_desc">재생 중인 곡과 재생 버튼</string>
+    <string name="widget_idle_title">쿠팡 뮤직 플레이어</string>
+    <string name="widget_idle_artist">눌러서 음악 재생</string>
+    <string name="widget_prev">이전 곡</string>
+    <string name="widget_next">다음 곡</string>
+    <string name="widget_toggle">재생</string>
+    <string name="widget_pause">일시정지</string>
+    <string name="widget_art_desc">앨범 커버, 눌러서 앱 열기</string>
 </resources>

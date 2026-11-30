@@ -19,16 +19,12 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
-import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.example.data.SettingsStore
@@ -54,6 +50,8 @@ class MacAmpPlaybackService : MediaSessionService() {
     val fxManager: AudioFxManager,
   ) {
     lateinit var sessionPlayer: ForwardingPlayer
+    // 고음질(32비트 실수) 출력 중이면 앱 EQ 처리기를 안 거치므로 기기 EQ 로 대신 건다
+    var floatOut = false
   }
 
   private inner class MacAmpSessionPlayer(
@@ -225,12 +223,6 @@ class MacAmpPlaybackService : MediaSessionService() {
         },
       )
     val fxManager = AudioFxManager(isTelemetryActive = initialTelemetryActive)
-    val audioSinkBufferProvider =
-      DefaultAudioTrackBufferSizeProvider.Builder()
-        .setMinPcmBufferDurationUs(350_000)
-        .setMaxPcmBufferDurationUs(1_000_000)
-        .setPcmBufferMultiplicationFactor(4)
-        .build()
     val renderersFactory =
       object : DefaultRenderersFactory(this) {
         override fun buildAudioSink(
@@ -238,40 +230,33 @@ class MacAmpPlaybackService : MediaSessionService() {
           enableFloatOutput: Boolean,
           enableAudioTrackPlaybackParams: Boolean,
         ): AudioSink {
+          // 고음질 출력: 24비트 이상 원음(FLAC·WAV 등)을 16비트로 줄이지 않고 32비트 실수로 내보낸다.
+          // 이때 그 곡은 앱 안 EQ 처리기를 건너뛴다(기기 EQ 효과는 그대로).
+          val hiRes = context.getSharedPreferences("audio_quality", Context.MODE_PRIVATE).getBoolean("hi_res", false)
           return DefaultAudioSink.Builder(context)
-            .setEnableFloatOutput(true)
+            .setEnableFloatOutput(enableFloatOutput || hiRes)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            .setAudioTrackBufferSizeProvider(audioSinkBufferProvider)
             .setAudioProcessors(arrayOf(eqProcessor))
             .build()
         }
+      }.apply {
+        // 기기 코덱이 못 푸는 소리(ALAC·AC3·DTS 등)는 FFmpeg 로 푼다
+        setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        // 기기(삼성) FLAC 디코더는 실수 출력을 요청해도 16비트로 내보내 소리가 찢어진다 → FLAC 만 FFmpeg 로 푼다
+        setMediaCodecSelector { mime, secure, tunneling ->
+          if (mime == androidx.media3.common.MimeTypes.AUDIO_FLAC) emptyList()
+          else androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+        }
       }
-
-    val extractorsFactory =
-      DefaultExtractorsFactory()
-        .setConstantBitrateSeekingEnabled(true)
-    val loadControl =
-      DefaultLoadControl.Builder()
-        .setBufferDurationsMs(
-          15_000,
-          50_000,
-          1_500,
-          3_000,
-        )
-        .build()
 
     lateinit var deck: PlaybackDeck
     val exoPlayer =
       ExoPlayer.Builder(this, renderersFactory)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(this, extractorsFactory))
-        .setLoadControl(loadControl)
         // Media3AudioFocusCoordinator manages one shared AudioFocusRequest across both decks
         .setAudioAttributes(audioAttributes, false)
         .setHandleAudioBecomingNoisy(false)
         .build()
         .apply {
-          pauseAtEndOfMediaItems = false
-          skipSilenceEnabled = false
           addAnalyticsListener(
             object : AnalyticsListener {
               override fun onAudioInputFormatChanged(
@@ -281,6 +266,17 @@ class MacAmpPlaybackService : MediaSessionService() {
               ) {
                 if (::activeDeck.isInitialized && activeDeck === deck) {
                   publishExoAudioFormat(deck, format)
+                }
+              }
+
+              override fun onAudioTrackInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig,
+              ) {
+                val f = audioTrackConfig.encoding == C.ENCODING_PCM_FLOAT
+                if (f != deck.floatOut) {
+                  deck.floatOut = f
+                  applyAudioFxToDeck(deck, latestSettings)
                 }
               }
 
@@ -522,7 +518,21 @@ class MacAmpPlaybackService : MediaSessionService() {
 
     val focusGranted = audioFocusCoordinator.requestFocusForPlayback(latestSettings.audioFocusPolicy)
     if (!focusGranted) {
-      deck.player.playWhenReady = false
+      val inCall = (getSystemService(AUDIO_SERVICE) as AudioManager).mode != AudioManager.MODE_NORMAL
+      if (inCall) {
+        deck.player.playWhenReady = false
+        return
+      }
+      // Android 15+ 오디오 하드닝: 꺼진 앱을 위젯·블루투스로 깨우면 아직 포그라운드 서비스가 아니라
+      // 포커스 요청이 막힌다("Audio focus request blocked by hardening"). 먼저 재생해 포그라운드로 올린 뒤
+      // 포커스를 다시 받는다(통화 중에는 재생하지 않는다).
+      deck.player.play()
+      serviceScope.launch {
+        repeat(20) {
+          delay(250)
+          if (audioFocusCoordinator.requestFocusForPlayback(latestSettings.audioFocusPolicy)) return@launch
+        }
+      }
       return
     }
 
@@ -758,6 +768,36 @@ class MacAmpPlaybackService : MediaSessionService() {
     activeDeck = deckA
 
     mediaSession = MediaSession.Builder(this, activeDeck.sessionPlayer).build()
+    // 홈 화면 위젯: 곡·재생 상태가 바뀌면 다시 그린다(커버 읽기는 IO 스레드)
+    val widgetListener =
+      object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+          if (
+            events.containsAny(
+              Player.EVENT_MEDIA_METADATA_CHANGED,
+              Player.EVENT_IS_PLAYING_CHANGED,
+              Player.EVENT_MEDIA_ITEM_TRANSITION,
+            )
+          ) {
+            pushWidget()
+          }
+          // 앱이 꺼진 뒤에도 위젯 재생 단추가 듣도록 재생 목록·위치를 저장한다
+          if (
+            events.containsAny(
+              Player.EVENT_MEDIA_ITEM_TRANSITION,
+              Player.EVENT_TIMELINE_CHANGED,
+              Player.EVENT_IS_PLAYING_CHANGED,
+            ) && player.mediaItemCount > 0
+          ) {
+            val snap = com.example.widget.HeraWidget.snapshot(player)
+            serviceScope.launch(Dispatchers.IO) {
+              com.example.widget.HeraWidget.saveQueue(this@MacAmpPlaybackService, snap)
+            }
+          }
+        }
+      }
+    deckA.sessionPlayer.addListener(widgetListener)
+    deckB.sessionPlayer.addListener(widgetListener)
     registerReceiver(becomingNoisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
 
     val settingsStore = SettingsStore(this)
@@ -785,11 +825,8 @@ class MacAmpPlaybackService : MediaSessionService() {
 
         deckA.player.setAudioAttributes(audioAttributes, false)
         deckB.player.setAudioAttributes(audioAttributes, false)
-        // Keep skipSilenceEnabled false so quiet FLAC passages and true gapless seams remain intact
-        deckA.player.skipSilenceEnabled = false
-        deckB.player.skipSilenceEnabled = false
-        deckA.player.pauseAtEndOfMediaItems = false
-        deckB.player.pauseAtEndOfMediaItems = false
+        deckA.player.skipSilenceEnabled = settings.gaplessEnabled
+        deckB.player.skipSilenceEnabled = settings.gaplessEnabled
 
         if (!settings.pauseResumeFadeEnabled && isGainRamping) {
           val wasRampingDown = activeRampPhase == GainRampPhase.RAMPING_DOWN
@@ -986,8 +1023,7 @@ class MacAmpPlaybackService : MediaSessionService() {
     if (nextIndex !in 0 until count) return
     val items = (0 until count).map { active.player.getMediaItemAt(it) }
     standby.player.setAudioAttributes(audioAttributes, false)
-    standby.player.skipSilenceEnabled = false
-    standby.player.pauseAtEndOfMediaItems = false
+    standby.player.skipSilenceEnabled = gaplessEnabled
     standby.player.playWhenReady = false
     standby.player.repeatMode = active.player.repeatMode
     standby.player.shuffleModeEnabled = active.player.shuffleModeEnabled
@@ -1025,8 +1061,7 @@ class MacAmpPlaybackService : MediaSessionService() {
     // Keep handleAudioFocus = false on both ExoPlayers; Media3AudioFocusCoordinator owns unified focus
     outgoing.player.setAudioAttributes(audioAttributes, false)
     incoming.player.setAudioAttributes(audioAttributes, false)
-    incoming.player.skipSilenceEnabled = false
-    incoming.player.pauseAtEndOfMediaItems = false
+    incoming.player.skipSilenceEnabled = latestSettings.gaplessEnabled
 
     outgoingDeckLogicalGain = 1f
     activeDeckLogicalGain = 0f
@@ -1053,6 +1088,7 @@ class MacAmpPlaybackService : MediaSessionService() {
     incoming.fxManager.publishTelemetry()
 
     mediaSession?.setPlayer(incoming.sessionPlayer)
+    pushWidget()
 
     activeFadeJob =
       serviceScope.launch {
@@ -1126,12 +1162,12 @@ class MacAmpPlaybackService : MediaSessionService() {
         bassStrength = settings.bassBoost,
         virtualizerStrength = settings.virtualizer,
         reverbIndex = settings.reverbIndex,
-        useHardwareEq = false,
+        useHardwareEq = deck.floatOut,
       )
     deck.eqProcessor.updateEq(
       enabled = settings.eqEnabled,
       bands10 = settings.customBands10,
-      virtualizerStrength = settings.virtualizer,
+      virtualizerStrength = if (deck.fxManager.hasHardwareVirtualizer) 0 else settings.virtualizer,
       reverbIndex = if (deck.fxManager.hasHardwareReverb) 0 else settings.reverbIndex,
       bassStrength = settings.bassBoost,
     )
@@ -1143,6 +1179,17 @@ class MacAmpPlaybackService : MediaSessionService() {
   }
 
   override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+  private var widgetJob: kotlinx.coroutines.Job? = null
+
+  private fun pushWidget() {
+    val state = com.example.widget.HeraWidget.stateOf(mediaSession?.player ?: return)
+    widgetJob?.cancel()
+    widgetJob =
+      serviceScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        com.example.widget.HeraWidget.publish(this@MacAmpPlaybackService, state)
+      }
+  }
 
   override fun onDestroy() {
     runCatching { unregisterReceiver(becomingNoisyReceiver) }

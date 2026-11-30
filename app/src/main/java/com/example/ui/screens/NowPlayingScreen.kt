@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -59,7 +60,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.LanguageMode
 import com.example.model.LyricsState
@@ -321,17 +321,16 @@ fun NowPlayingScreen(
           Spacer(Modifier.height(4.dp))
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (pb.isPlaying) MiniSpectrumBars(color = skin.accent)
-            if (track != null) {
-              Text(
-                text = "${track.artist} · ${track.album}",
-                style = MaterialTheme.typography.bodyLarge,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            } else {
-              com.example.ui.components.CoupangProducedByText(fontSize = 14.sp, letterSpacing = 0.6.sp)
-            }
+            Text(
+              text =
+                if (track != null) "${track.artist} · ${track.album}"
+                else if (isEn) "Coupang Music Player · Studio"
+                else "쿠팡 뮤직 플레이어 · 스튜디오",
+              style = MaterialTheme.typography.bodyLarge,
+              color = TextSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
         }
         if (track != null) {
@@ -377,17 +376,81 @@ fun NowPlayingScreen(
         onSeek = onSeek,
         modifier = Modifier.fillMaxWidth().testTag("now_playing_seekbar"),
       )
+      // 재생 시간 · 남은 시간 · 전체 시간
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text(
-          text = formatDuration(displayedPosMs),
+          text = (if (isEn) "Elapsed " else "재생 ") + formatDuration(displayedPosMs),
           style = MaterialTheme.typography.labelMedium,
           color = if (previewRatio != null) skin.accent else TextSecondary,
           fontWeight = if (previewRatio != null) FontWeight.Bold else FontWeight.Medium,
         )
-        Text(formatDuration(duration), style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+        Text(
+          text = (if (isEn) "Left -" else "남은 -") + formatDuration((duration - displayedPosMs).coerceAtLeast(0L)),
+          style = MaterialTheme.typography.labelMedium,
+          color = skin.accent,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Text((if (isEn) "Total " else "전체 ") + formatDuration(duration), style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+      }
+      // 재생 구간 이동: 10초 뒤로·앞으로, 시간 입력해 이동
+      var showSeekDialog by remember { mutableStateOf(false) }
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        listOf(
+          (if (isEn) "−10s" else "10초 뒤로") to { onSeek((pb.positionMs - 10_000L).coerceAtLeast(0L)) },
+          (if (isEn) "Go to time" else "시간 입력 이동") to { showSeekDialog = true },
+          (if (isEn) "+10s" else "10초 앞으로") to { onSeek((pb.positionMs + 10_000L).coerceAtMost(duration - 500L).coerceAtLeast(0L)) },
+        ).forEach { (label, action) ->
+          Box(
+            modifier =
+              Modifier
+                .weight(1f)
+                .heightIn(min = 44.dp)
+                .clip(CircleShape)
+                .background(skin.glassSurface)
+                .border(0.8.dp, skin.glassBorder, CircleShape)
+                .clickable(onClick = action)
+                .testTag("now_playing_seek_" + label),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+          }
+        }
+      }
+      if (showSeekDialog) {
+        var input by remember { mutableStateOf(formatDuration(pb.positionMs)) }
+        val target = parseClock(input)
+        androidx.compose.material3.AlertDialog(
+          onDismissRequest = { showSeekDialog = false },
+          title = { Text(if (isEn) "Go to time" else "재생 구간 이동") },
+          text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Text((if (isEn) "Total " else "전체 길이 ") + formatDuration(duration), color = TextSecondary)
+              androidx.compose.material3.OutlinedTextField(
+                value = input,
+                onValueChange = { input = it.take(8) },
+                label = { Text(if (isEn) "Time (m:ss)" else "시간 (분:초, 예: 1:30)") },
+                singleLine = true,
+                isError = target == null || target > duration,
+              )
+            }
+          },
+          confirmButton = {
+            androidx.compose.material3.TextButton(
+              enabled = target != null && target <= duration,
+              onClick = {
+                target?.let(onSeek)
+                showSeekDialog = false
+              },
+            ) { Text(if (isEn) "Go" else "이동") }
+          },
+          dismissButton = { androidx.compose.material3.TextButton(onClick = { showSeekDialog = false }) { Text(if (isEn) "Cancel" else "취소") } },
+        )
       }
 
       Spacer(Modifier.height(16.dp))
@@ -398,6 +461,7 @@ fun NowPlayingScreen(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
       ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
         IconToggleButton(
           checked = pb.shuffleEnabled,
           onCheckedChange = { onToggleShuffle() },
@@ -417,6 +481,12 @@ fun NowPlayingScreen(
             Icons.Rounded.Shuffle,
             contentDescription = if (isEn) "Shuffle" else "셔플",
           )
+        }
+        com.example.ui.components.ControlLabel(
+          text = if (isEn) (if (pb.shuffleEnabled) "Shuffle on" else "Shuffle off") else (if (pb.shuffleEnabled) "셔플 켬" else "셔플 끔"),
+          active = pb.shuffleEnabled,
+          accent = skin.accent,
+        )
         }
         IconButton(onClick = onPrev, modifier = Modifier.size(56.dp)) {
           Icon(Icons.Rounded.SkipPrevious, contentDescription = if (isEn) "Previous" else "이전 곡", tint = TextPrimary, modifier = Modifier.size(36.dp))
@@ -441,12 +511,19 @@ fun NowPlayingScreen(
         IconButton(onClick = onNext, modifier = Modifier.size(56.dp)) {
           Icon(Icons.Rounded.SkipNext, contentDescription = if (isEn) "Next" else "다음 곡", tint = TextPrimary, modifier = Modifier.size(36.dp))
         }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
         IconButton(onClick = onCycleRepeat, modifier = Modifier.minimumInteractiveComponentSize()) {
           Icon(
             imageVector = if (pb.repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-            contentDescription = if (isEn) "Repeat" else "반복",
+            contentDescription = com.example.ui.components.repeatLabel(pb.repeatMode, isEn),
             tint = if (pb.repeatMode != RepeatMode.OFF) skin.accent else TextSecondary,
           )
+        }
+        com.example.ui.components.ControlLabel(
+          text = com.example.ui.components.repeatLabel(pb.repeatMode, isEn),
+          active = pb.repeatMode != RepeatMode.OFF,
+          accent = skin.accent,
+        )
         }
       }
 
@@ -551,4 +628,12 @@ fun NowPlayingScreen(
       }
     }
   }
+}
+
+/** "1:30" 또는 "90" 또는 "1:02:03" → 밀리초. 잘못된 형식이면 null. */
+internal fun parseClock(s: String): Long? {
+  val parts = s.trim().split(":").map { it.trim().toLongOrNull() ?: return null }
+  if (parts.isEmpty() || parts.size > 3 || parts.any { it < 0 }) return null
+  if (parts.size > 1 && parts.drop(1).any { it >= 60 }) return null
+  return parts.fold(0L) { acc, v -> acc * 60 + v } * 1000L
 }

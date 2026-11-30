@@ -1,9 +1,11 @@
 package com.example
 
+import androidx.compose.ui.unit.Dp
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.compose.runtime.collectAsState
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -100,6 +102,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object RouteRecap
 @Serializable data object RouteVideoPlayer
 @Serializable data class RouteAiCoverStudio(val trackId: String? = null)
+@Serializable data class RouteDownloader(val query: String = "")
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -153,10 +156,41 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
       if (uris.isNotEmpty()) vm.importAudioFiles(uris, targetPlaylistId)
     }
 
+  var pendingFolderPlaylistId by remember { mutableStateOf<Long?>(null) }
+  val pickPlaylistFolderLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+      val target = pendingFolderPlaylistId
+      pendingFolderPlaylistId = null
+      if (treeUri != null && target != null) vm.importFolderToPlaylist(treeUri, target)
+    }
+
   val pickVaultFolderLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
       treeUri?.let { vm.scanVaultFolder(it) }
     }
+
+  val dlCtx = androidx.compose.ui.platform.LocalContext.current
+  LaunchedEffect(vm) {
+    com.example.download.DlHub.init(dlCtx)
+    com.example.download.DlHub.onFolderChanged = { vm.scanVaultFolder(it) } // 받기가 끝나면 보관함 폴더를 다시 읽는다
+  }
+  val missingFolder by vm.missingFolderGrant.collectAsState()
+  LaunchedEffect(missingFolder) {
+    missingFolder?.let { tree ->
+      vm.consumeMissingFolderPrompt()
+      val name = Uri.decode(tree.lastPathSegment ?: "").substringAfter(':')
+      vm.showMessage("'$name' 폴더 접근 권한이 사라져 재생이 안 됩니다. 열린 창에서 '이 폴더 사용'을 눌러 주세요")
+      // 처음 열 위치는 트리 주소가 아니라 문서 주소여야 그 폴더에서 열린다
+      val start =
+        runCatching {
+          android.provider.DocumentsContract.buildDocumentUri(
+            tree.authority,
+            android.provider.DocumentsContract.getTreeDocumentId(tree),
+          )
+        }.getOrDefault(tree)
+      pickVaultFolderLauncher.launch(start)
+    }
+  }
 
   val audioPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -218,6 +252,8 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
     navController.popBackStack(RouteLibrary, inclusive = false)
   }
 
+  var videoImmersive by remember { mutableStateOf(false) }
+
   MacAmpDynamicThemeProvider(
     activeSkin = state.activeSkin,
     availableSkins = state.skins,
@@ -232,7 +268,8 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
         !currentRoute.contains("RouteNowPlaying") &&
         !currentRoute.contains("RouteQueue")
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val sheetPeekHeight = if (showPersistentSheet) 156.dp + navBarBottom else 0.dp
+    // 156dp + 셔플·반복 단추 밑 한글 이름 줄(16dp)
+    val sheetPeekHeight = if (showPersistentSheet) 172.dp + navBarBottom else 0.dp
     val isSheetExpanded =
       bottomSheetState.currentValue == SheetValue.Expanded ||
         bottomSheetState.targetValue == SheetValue.Expanded
@@ -342,14 +379,23 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
           }
         },
       ) { innerPadding ->
+        // 비디오 전체 화면: 상태줄 여백과 최대 폭을 풀어 화면을 꽉 채운다
+        val immersive = videoImmersive && currentRoute.contains("RouteVideoPlayer")
         Box(
           modifier =
             Modifier
               .fillMaxSize()
-              .statusBarsPadding()
-              .padding(
-                top = innerPadding.calculateTopPadding().coerceAtMost(8.dp),
-                bottom = if (showPersistentSheet) innerPadding.calculateBottomPadding() else 0.dp,
+              .then(
+                if (immersive) {
+                  Modifier
+                } else {
+                  Modifier
+                    .statusBarsPadding()
+                    .padding(
+                      top = innerPadding.calculateTopPadding().coerceAtMost(8.dp),
+                      bottom = if (showPersistentSheet) innerPadding.calculateBottomPadding() else 0.dp,
+                    )
+                },
               )
               .then(
                 if (showPersistentSheet) Modifier.consumeWindowInsets(WindowInsets.navigationBars)
@@ -357,7 +403,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
               ),
           contentAlignment = Alignment.TopCenter,
         ) {
-          Box(modifier = Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+          Box(modifier = Modifier.widthIn(max = if (immersive) Dp.Unspecified else 720.dp).fillMaxSize()) {
             NavHost(navController = navController, startDestination = RouteLibrary) {
               composable<RouteLibrary> {
                 LibraryScreen(
@@ -387,6 +433,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                     pickAudioFilesLauncher.launch(arrayOf("audio/*"))
                   },
                   onPickVaultFolder = { pickVaultFolderLauncher.launch(null) },
+                  onSaveTags = vm::saveTrackMetadataTags,
                   onCreatePlaylist = vm::createPlaylist,
                   onAddTrackToPlaylist = vm::addTrackToPlaylist,
                   onDeletePlaylist = vm::deletePlaylist,
@@ -412,6 +459,15 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onOpenAiCoverStudio = { trackId ->
                     navController.navigate(RouteAiCoverStudio(trackId))
                   },
+                  onOpenDownloader = { q -> navController.navigate(RouteDownloader(q)) },
+                )
+              }
+
+              composable<RouteDownloader> { entry ->
+                com.example.download.DownloadScreen(
+                  initialQuery = entry.toRoute<RouteDownloader>().query,
+                  onBack = { navController.popBackStack() },
+                  onGoHome = ::goHome,
                 )
               }
 
@@ -471,6 +527,12 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                     pendingTargetPlaylistId = matchedPlaylist?.id
                     pickAudioFilesLauncher.launch(arrayOf("audio/*"))
                   },
+                  onPickAudioFolder = {
+                    matchedPlaylist?.let {
+                      pendingFolderPlaylistId = it.id
+                      pickPlaylistFolderLauncher.launch(null)
+                    }
+                  },
                   onAddLibraryTracks = { ids ->
                     matchedPlaylist?.let { vm.addTracksToPlaylist(it.id, ids) }
                   },
@@ -484,6 +546,18 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onMoveTrack = { fromIdx, toIdx ->
                     matchedPlaylist?.let { vm.movePlaylistTrack(it.id, fromIdx, toIdx) }
                   },
+                  onSaveTags = vm::saveTrackMetadataTags,
+                  onAutoTag = vm::autoTagTracks,
+                  onMoveSelectedToEdge = { ids, top ->
+                    matchedPlaylist?.let { vm.movePlaylistTracksToEdge(it.id, ids, top) }
+                  },
+                  onMoveSelected = { ids, up ->
+                    matchedPlaylist?.let { vm.movePlaylistTracksStep(it.id, ids, up) }
+                  },
+                  playlistTargets = state.playlists.filter { it.id != matchedPlaylist?.id }.map { it.id to it.name },
+                  onAddToPlaylist = { plId, ids -> vm.addTracksToPlaylist(plId, ids) },
+                  onMoveToPlaylist =
+                    matchedPlaylist?.let { cur -> { plId: Long, ids: List<String> -> vm.moveTracksToPlaylist(cur.id, plId, ids) } },
                 )
               }
 
@@ -621,7 +695,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onOpenManifestInspector = { navController.navigate(RouteOtaUpdates) },
                   onSendFeedback = {
                     val mailIntent =
-                      Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@coupangmusic.audio")).apply {
+                      Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@heramusic.audio")).apply {
                         putExtra(Intent.EXTRA_SUBJECT, "Coupang Music Player Feedback (v1.2.0)")
                       }
                     runCatching { context.startActivity(mailIntent) }
@@ -650,6 +724,8 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onGoHome = ::goHome,
                   onSelectSkin = vm::selectSkin,
                   onSelectBlurIntensity = vm::setGlassBlurIntensity,
+                  onSaveCustomTheme = vm::saveCustomTheme,
+                  onDeleteCustomTheme = vm::deleteCustomTheme,
                 )
               }
 
@@ -663,18 +739,8 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onBack = { navController.popBackStack() },
                   onGoHome = ::goHome,
                   onSaveFeedUrl = vm::setCustomOtaUrl,
-                  onCheckUpdates = { urlOrRepo -> vm.saveAndCheckUpdates(urlOrRepo) },
+                  onCheckUpdates = { vm.checkOtaUpdates(silent = false) },
                   onInstallBundle = vm::installPendingOtaBundle,
-                  onDownloadApkUpdate = { downloadUrl ->
-                    runCatching {
-                      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
-                    }.onFailure {
-                      vm.showMessage(
-                        if (state.settings.language == LanguageMode.EN) "Unable to open download link"
-                        else "다운로드 링크를 열 수 없습니다",
-                      )
-                    }
-                  },
                 )
               }
 
@@ -692,6 +758,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
 
               composable<RouteVideoPlayer> {
                 VideoPlayerScreen(
+                  onImmersiveChange = { videoImmersive = it },
                   state = state,
                   onBack = { navController.popBackStack() },
                   onGoHome = ::goHome,
@@ -749,6 +816,21 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
       onDismiss = { showBackupDialog = false },
       onExportJson = { exportBackupLauncher.launch("coupang_music_player_backup.json") },
       onImportJson = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+      onShareJson = {
+        vm.prepareBackupShare { file ->
+          // 공유 창에서 Gmail(이메일)·Quick Share·카카오톡 '나에게'·PC 연결 앱 등을 고른다
+          val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+          val send =
+            Intent(Intent.ACTION_SEND).apply {
+              type = "application/json"
+              putExtra(Intent.EXTRA_STREAM, uri)
+              putExtra(Intent.EXTRA_SUBJECT, "헤라 뮤직 플레이어 백업 " + file.nameWithoutExtension.removePrefix("hera_music_backup_"))
+              putExtra(Intent.EXTRA_TEXT, "헤라 뮤직 플레이어 백업 파일입니다. 휴대폰 설정 > 데이터 백업과 복원 > 백업 JSON 파일에서 복원으로 되살릴 수 있습니다.")
+              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+          context.startActivity(Intent.createChooser(send, "백업 파일 보내기(이메일·PC)"))
+        }
+      },
     )
   }
 
@@ -756,65 +838,6 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
     FaqDialog(
       onDismiss = { showFaqDialog = false },
       isEn = state.settings.language == LanguageMode.EN,
-    )
-  }
-
-  val pendingApk = state.otaStatus?.appReleaseUpdate
-  val promptKey = pendingApk?.let { it.tagName.ifBlank { it.latestVersion } }
-  if (
-    pendingApk != null &&
-      pendingApk.hasAppUpdate &&
-      !promptKey.isNullOrBlank() &&
-      state.dismissedApkUpdateTag != promptKey
-  ) {
-    val isEn = state.settings.language == LanguageMode.EN
-    val targetUrl = pendingApk.apkDownloadUrl ?: pendingApk.releasePageUrl
-    androidx.compose.material3.AlertDialog(
-      onDismissRequest = { vm.dismissApkUpdatePrompt(promptKey) },
-      title = {
-        androidx.compose.material3.Text(
-          text =
-            if (isEn) "New Update Available (v${pendingApk.latestVersion})"
-            else "새 버전 APK 업데이트 가능 (v${pendingApk.latestVersion})",
-        )
-      },
-      text = {
-        val body =
-          buildString {
-            append(
-              if (isEn) "Installed: v${pendingApk.currentAppVersion} → Latest: v${pendingApk.latestVersion}"
-              else "현재 버전: v${pendingApk.currentAppVersion} → 최신 버전: v${pendingApk.latestVersion}",
-            )
-            if (pendingApk.releaseNotes.isNotBlank()) {
-              append("\n\n")
-              append(pendingApk.releaseNotes.take(320))
-            }
-          }
-        androidx.compose.material3.Text(text = body)
-      },
-      confirmButton = {
-        androidx.compose.material3.Button(
-          onClick = {
-            vm.dismissApkUpdatePrompt(promptKey)
-            if (targetUrl.isNotBlank()) {
-              runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
-              }
-            }
-          },
-        ) {
-          androidx.compose.material3.Text(
-            if (isEn) "Download APK" else "지금 업데이트",
-          )
-        }
-      },
-      dismissButton = {
-        androidx.compose.material3.TextButton(
-          onClick = { vm.dismissApkUpdatePrompt(promptKey) },
-        ) {
-          androidx.compose.material3.Text(if (isEn) "Later" else "나중에")
-        }
-      },
     )
   }
 }

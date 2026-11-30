@@ -155,10 +155,17 @@ fun MiniPlayerBar(
             .weight(1f)
             .testTag("sheet_progress_indicator"),
       )
+      // 오른쪽 시간: 누를 때마다 남은 시간(-) ↔ 전체 시간
+      var showRemaining by remember { mutableStateOf(true) }
       Text(
-        text = formatDuration(duration),
+        text = if (showRemaining) "-" + formatDuration((duration - displayedPosMs).coerceAtLeast(0L)) else formatDuration(duration),
         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFeatureSettings = "tnum"),
         color = TextSecondary,
+        modifier =
+          Modifier
+            .clickable { showRemaining = !showRemaining }
+            .padding(vertical = 6.dp)
+            .testTag("sheet_time_toggle"),
       )
     }
 
@@ -282,6 +289,7 @@ fun MiniPlayerBar(
       horizontalArrangement = Arrangement.SpaceEvenly,
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      Column(horizontalAlignment = Alignment.CenterHorizontally) {
       IconToggleButton(
         checked = playback.shuffleEnabled,
         onCheckedChange = { onToggleShuffle() },
@@ -299,6 +307,12 @@ fun MiniPlayerBar(
           contentDescription = if (isEn) "Shuffle" else "셔플",
           modifier = Modifier.size(20.dp),
         )
+      }
+      ControlLabel(
+        text = if (isEn) (if (playback.shuffleEnabled) "Shuffle on" else "Shuffle off") else (if (playback.shuffleEnabled) "셔플 켬" else "셔플 끔"),
+        active = playback.shuffleEnabled,
+        accent = skin.accent,
+      )
       }
 
       IconButton(
@@ -346,6 +360,7 @@ fun MiniPlayerBar(
       }
 
       val repeatActive = playback.repeatMode != RepeatMode.OFF
+      Column(horizontalAlignment = Alignment.CenterHorizontally) {
       IconToggleButton(
         checked = repeatActive,
         onCheckedChange = { onCycleRepeat() },
@@ -370,6 +385,8 @@ fun MiniPlayerBar(
             },
           modifier = Modifier.size(20.dp),
         )
+      }
+      ControlLabel(text = repeatLabel(playback.repeatMode, isEn), active = repeatActive, accent = skin.accent)
       }
 
       IconButton(
@@ -399,3 +416,22 @@ fun MiniPlayerBar(
     }
   }
 }
+
+/** 단추 밑 한글 이름(셔플·반복 상태). 켜져 있으면 강조색. */
+@Composable
+internal fun ControlLabel(text: String, active: Boolean, accent: Color) {
+  Text(
+    text = text,
+    fontSize = 10.sp,
+    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+    color = if (active) accent else TextSecondary,
+    maxLines = 1,
+  )
+}
+
+internal fun repeatLabel(mode: RepeatMode, isEn: Boolean): String =
+  when (mode) {
+    RepeatMode.OFF -> if (isEn) "Play once" else "1회 재생"
+    RepeatMode.ALL -> if (isEn) "Repeat all" else "전체 반복"
+    RepeatMode.ONE -> if (isEn) "Repeat one" else "한 곡 반복"
+  }

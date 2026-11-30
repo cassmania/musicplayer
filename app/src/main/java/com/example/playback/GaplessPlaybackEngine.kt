@@ -11,30 +11,40 @@ data class ClippingWindow(
 
 enum class TransitionMode {
   NONE,
-  TRUE_GAPLESS,
+  GAPLESS_CLIP_AND_MICRO_XFADE,
   FULL_CROSSFADE,
 }
 
 /**
- * Coordinates true sample-accurate Media3 gapless album playback (relying on container/encoder
- * GaplessInfoHolder trimming in ExoPlayer without destructive artificial tail chopping or
- * silence-skipping artifacts) alongside optional equal-power dual-deck crossfading.
+ * Coordinates ExoPlayer [MediaItem.ClippingConfiguration], silence skipping, and
+ * seamless equal-power micro-crossfading for gapless track transitions.
  */
 object GaplessPlaybackEngine {
-  fun computeClippingWindow(
-    @Suppress("UNUSED_PARAMETER") durationMs: Long,
-    @Suppress("UNUSED_PARAMETER") gaplessEnabled: Boolean,
-  ): ClippingWindow =
-    ClippingWindow(
-      startMs = 0L,
-      endMs = C.TIME_END_OF_SOURCE,
-      isClipped = false,
+  const val LEAD_PADDING_CLIP_MS = 18L
+  const val TAIL_PADDING_CLIP_MS = 42L
+  const val MIN_CLIPPABLE_DURATION_MS = 5_000L
+  const val GAPLESS_MICRO_FADE_MS = 300L
+
+  fun computeClippingWindow(durationMs: Long, gaplessEnabled: Boolean): ClippingWindow {
+    if (!gaplessEnabled || durationMs < MIN_CLIPPABLE_DURATION_MS) {
+      return ClippingWindow(
+        startMs = 0L,
+        endMs = C.TIME_END_OF_SOURCE,
+        isClipped = false,
+      )
+    }
+    val safeEnd = (durationMs - TAIL_PADDING_CLIP_MS).coerceAtLeast(LEAD_PADDING_CLIP_MS + 1000L)
+    return ClippingWindow(
+      startMs = LEAD_PADDING_CLIP_MS,
+      endMs = safeEnd,
+      isClipped = true,
     )
+  }
 
   fun resolveTransitionMode(crossfadeEnabled: Boolean, gaplessEnabled: Boolean): TransitionMode =
     when {
       crossfadeEnabled -> TransitionMode.FULL_CROSSFADE
-      gaplessEnabled -> TransitionMode.TRUE_GAPLESS
+      gaplessEnabled -> TransitionMode.GAPLESS_CLIP_AND_MICRO_XFADE
       else -> TransitionMode.NONE
     }
 
@@ -61,7 +71,7 @@ object GaplessPlaybackEngine {
     return when (resolveTransitionMode(crossfadeEnabled, gaplessEnabled)) {
       TransitionMode.FULL_CROSSFADE ->
         CrossfadeMath.computeEffectiveFadeMsExact(crossfadeDurationMs, trackDurationMs)
-      TransitionMode.TRUE_GAPLESS -> 0L
+      TransitionMode.GAPLESS_CLIP_AND_MICRO_XFADE -> GAPLESS_MICRO_FADE_MS
       TransitionMode.NONE -> 0L
     }
   }
@@ -76,7 +86,7 @@ object GaplessPlaybackEngine {
     hasNextTrack: Boolean,
   ): Boolean {
     val mode = resolveTransitionMode(crossfadeEnabled, gaplessEnabled)
-    if (mode != TransitionMode.FULL_CROSSFADE || !isPlaying || !hasNextTrack || effectiveFadeMs <= 0L) {
+    if (mode == TransitionMode.NONE || !isPlaying || !hasNextTrack || effectiveFadeMs <= 0L) {
       return false
     }
     if (durationMs <= effectiveFadeMs) return false
@@ -86,15 +96,21 @@ object GaplessPlaybackEngine {
 
   fun applyClippingToMediaItem(
     item: MediaItem,
-    @Suppress("UNUSED_PARAMETER") durationMs: Long,
-    @Suppress("UNUSED_PARAMETER") gaplessEnabled: Boolean,
+    durationMs: Long,
+    gaplessEnabled: Boolean,
   ): MediaItem {
-    // Preserve native container frames & GaplessInfoHolder trimming without artificial time clipping
-    if (item.clippingConfiguration == MediaItem.ClippingConfiguration.UNSET) {
-      return item
-    }
+    val window = computeClippingWindow(durationMs, gaplessEnabled)
+    val clippingConfig =
+      if (window.isClipped) {
+        MediaItem.ClippingConfiguration.Builder()
+          .setStartPositionMs(window.startMs)
+          .setEndPositionMs(window.endMs)
+          .build()
+      } else {
+        MediaItem.ClippingConfiguration.UNSET
+      }
     return item.buildUpon()
-      .setClippingConfiguration(MediaItem.ClippingConfiguration.UNSET)
+      .setClippingConfiguration(clippingConfig)
       .build()
   }
 }

@@ -18,17 +18,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 object EqHeadroomMath {
-  fun computeHeadroomGain(bands10: FloatArray, bassStrength: Int = 0): Float {
+  fun computeHeadroomGain(bands10: FloatArray): Float {
+    // 가장 큰 올림(dB)만큼 + 이웃 밴드 겹침 여유 1dB 를 미리 낮춘다. 0dBFS 까지 꽉 찬 음원(요즘 FLAC)에
+    // EQ 를 올려도 소리가 깎여 찢어지지 않게(예전 식은 +4dB 올림에 0.4dB 만 낮춰 클리핑이 났다).
     val maxBoostDb = bands10.maxOrNull()?.coerceAtLeast(0f) ?: 0f
-    val bassContourDb = (bassStrength.coerceIn(0, 1000) / 1000f) * 3.5f
-    val totalPeakDb = maxBoostDb + bassContourDb * 0.6f
-    if (totalPeakDb <= 0.5f) return 1f
-    val attenDb = ((totalPeakDb - 0.5f) * 0.72f).coerceIn(0f, 13.5f)
-    return 10f.pow(-attenDb / 20f).coerceIn(0.20f, 1f)
+    return if (maxBoostDb > 0.05f) 10f.pow(-(maxBoostDb + 1f) / 20f) else 1f
   }
 
-  fun computeHeadroomAttenuationDb(bands10: List<Float>, bassStrength: Int = 0): Float {
-    val gain = computeHeadroomGain(FloatArray(10) { idx -> bands10.getOrElse(idx) { 0f } }, bassStrength)
+  fun computeHeadroomAttenuationDb(bands10: List<Float>): Float {
+    val gain = computeHeadroomGain(FloatArray(10) { idx -> bands10.getOrElse(idx) { 0f } })
     return if (gain >= 0.999f) 0f else (20f * (ln(gain) / ln(10f)))
   }
 }
@@ -240,15 +238,14 @@ class AudioFxManager(
         }
       }
       bassBoost?.let { bb ->
-        // Disable un-attenuated hardware BassBoost when software PCM DSP is active to avoid FLAC clipping
-        bb.enabled = enabled && useHardwareEq && bassStrength > 0
-        if (bb.enabled && bb.strengthSupported) {
+        bb.enabled = enabled && bassStrength > 0
+        if (bb.strengthSupported) {
           bb.setStrength(bassStrength.coerceIn(0, 1000).toShort())
         }
       }
       virtualizer?.let { virt ->
-        virt.enabled = enabled && useHardwareEq && virtualizerStrength > 0
-        if (virt.enabled && virt.strengthSupported) {
+        virt.enabled = enabled && virtualizerStrength > 0
+        if (virt.strengthSupported) {
           virt.setStrength(virtualizerStrength.coerceIn(0, 1000).toShort())
         }
       }
@@ -278,7 +275,7 @@ class AudioFxManager(
       AudioFxTelemetry.updateAppliedEq(
         enabled = enabled,
         bands10 = bands10,
-        softwareVirtualizerActive = virtualizerStrength > 0,
+        softwareVirtualizerActive = !hasHardwareVirtualizer && virtualizerStrength > 0,
         softwareReverbActive = !hasHardwareReverb && reverbIndex > 0,
       )
     }

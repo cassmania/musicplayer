@@ -46,6 +46,58 @@ object RustAudioBridge {
     hwCentersHz: FloatArray,
   ): ShortArray
 
+  private external fun nativeExtractPalette(pixels: IntArray): IntArray?
+
+  /** 사진 테마: ARGB 픽셀 → [대표색, 강조색] (Rust palette.rs, 없으면 같은 계산의 Kotlin 판). */
+  fun extractPalette(pixels: IntArray): IntArray {
+    if (isNativeLoaded) {
+      runCatching { nativeExtractPalette(pixels) }.getOrNull()?.let { return it }
+    }
+    return extractPaletteKotlin(pixels)
+  }
+
+  internal fun extractPaletteKotlin(pixels: IntArray): IntArray {
+    fun bucket(p: Int) = (((p ushr 16) and 0xFF) ushr 3 shl 10) or (((p ushr 8) and 0xFF) ushr 3 shl 5) or ((p and 0xFF) ushr 3)
+    fun center(q: Int): Int {
+      val r = ((q shr 10) and 31) shl 3 or 4
+      val g = ((q shr 5) and 31) shl 3 or 4
+      val b = (q and 31) shl 3 or 4
+      return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+    fun vivid(p: Int): Double {
+      val r = ((p ushr 16) and 0xFF).toDouble()
+      val g = ((p ushr 8) and 0xFF).toDouble()
+      val b = (p and 0xFF).toDouble()
+      val max = maxOf(r, g, b)
+      val min = minOf(r, g, b)
+      return if (max <= 0.0) 0.0 else ((max - min) / max) * (max / 255.0)
+    }
+    val counts = IntArray(1 shl 15)
+    var any = false
+    for (px in pixels) {
+      if ((px ushr 24) >= 128) {
+        counts[bucket(px)]++
+        any = true
+      }
+    }
+    if (!any) return IntArray(0)
+    var dom = 0
+    var vib = 0
+    var vibScore = -1.0
+    for (q in counts.indices) {
+      val n = counts[q]
+      if (n == 0) continue
+      if (n > counts[dom]) dom = q
+      val v = vivid(center(q))
+      val score = n.toDouble() * v * v
+      if (score > vibScore) {
+        vibScore = score
+        vib = q
+      }
+    }
+    return intArrayOf(center(dom), center(vib))
+  }
+
   private external fun nativeVerifyObsidianBundle(
     manifestJson: String,
     versionsJson: String,

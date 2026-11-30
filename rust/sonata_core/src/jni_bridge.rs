@@ -1,7 +1,7 @@
 use crate::eq::{builtin_presets, resample_10_to_hardware_bands};
 use crate::manifest::is_compatible_bundle;
-use jni::objects::{JClass, JFloatArray, JString};
-use jni::sys::{jboolean, jshortArray, jstring, JNI_FALSE, JNI_TRUE};
+use jni::objects::{JClass, JFloatArray, JIntArray, JString};
+use jni::sys::{jboolean, jintArray, jshortArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
 #[no_mangle]
@@ -64,5 +64,26 @@ pub extern "system" fn Java_com_example_rust_RustAudioBridge_nativeVerifyObsidia
     match is_compatible_bundle(&m, &v, &a) {
         Ok(true) => JNI_TRUE,
         _ => JNI_FALSE,
+    }
+}
+/// 사진 테마: ARGB 픽셀 → [대표색, 강조색].
+#[no_mangle]
+pub extern "system" fn Java_com_example_rust_RustAudioBridge_nativeExtractPalette(
+    env: JNIEnv,
+    _class: JClass,
+    pixels: JIntArray,
+) -> jintArray {
+    let len = env.get_array_length(&pixels).unwrap_or(0).max(0) as usize;
+    let mut buf = vec![0_i32; len];
+    if len > 0 && env.get_int_array_region(&pixels, 0, &mut buf).is_err() {
+        buf.clear();
+    }
+    let out_vals = crate::palette::extract_palette(&buf);
+    match env.new_int_array(out_vals.len() as i32) {
+        Ok(out) => {
+            let _ = env.set_int_array_region(&out, 0, &out_vals);
+            out.into_raw()
+        }
+        Err(_) => std::ptr::null_mut(),
     }
 }

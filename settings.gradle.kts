@@ -19,6 +19,7 @@ dependencyResolutionManagement {
   repositories {
     google()
     mavenCentral()
+    flatDir { dirs("app/libs") } // 받기 엔진 jar
   }
 }
 

@@ -1,5 +1,16 @@
 package com.example.ui.screens
 
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
+import androidx.compose.material.icons.rounded.VerticalAlignTop
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -40,7 +51,11 @@ import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Deselect
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FolderSpecial
@@ -117,9 +132,19 @@ fun CollectionDetailScreen(
   canDeleteTracks: Boolean = false,
   isReorderable: Boolean = false,
   onPickAudioFiles: () -> Unit = {},
+  onPickAudioFolder: () -> Unit = {},
   onAddLibraryTracks: (List<String>) -> Unit = {},
   onDeleteSelectedTracks: (List<String>) -> Unit = {},
   onMoveTrack: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
+  onMoveSelected: (ids: Set<String>, up: Boolean) -> Unit = { _, _ -> },
+  onSaveTags: (trackId: String, title: String, artist: String, album: String, genre: String) -> Unit = { _, _, _, _, _ -> },
+  onMoveSelectedToEdge: (ids: Set<String>, top: Boolean) -> Unit = { _, _ -> },
+  onAutoTag: (ids: List<String>, replaceCover: Boolean) -> Unit = { _, _ -> },
+  // 다른 재생목록(즐겨찾기·애청곡 등) 목록: id 와 이름
+  playlistTargets: List<Pair<Long, String>> = emptyList(),
+  onAddToPlaylist: (playlistId: Long, ids: List<String>) -> Unit = { _, _ -> },
+  // 이 목록에서 빼고 다른 목록에 넣기(재생목록 화면에서만)
+  onMoveToPlaylist: ((playlistId: Long, ids: List<String>) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalMacAmpSkin.current
@@ -129,14 +154,104 @@ fun CollectionDetailScreen(
   var isSelectionMode by remember { mutableStateOf(false) }
   var selectedTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
   var showAddFromLibraryDialog by remember { mutableStateOf(false) }
+  var tagEditTrack by remember { mutableStateOf<TrackItem?>(null) }
+  // 재생목록 고르기 창: (곡 id 목록, 이동이면 true)
+  var playlistPick by remember { mutableStateOf<Pair<List<String>, Boolean>?>(null) }
+  playlistPick?.let { (ids, isMove) ->
+    AlertDialog(
+      onDismissRequest = { playlistPick = null },
+      title = {
+        Text(
+          if (isEn) (if (isMove) "Move ${ids.size} to…" else "Add ${ids.size} to…")
+          else (if (isMove) "${ids.size}곡을 옮길 목록" else "${ids.size}곡을 넣을 목록"),
+        )
+      },
+      text = {
+        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+          if (playlistTargets.isEmpty()) Text(if (isEn) "No other playlists." else "다른 재생목록이 없습니다.")
+          playlistTargets.forEach { (plId, plName) ->
+            Row(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .clickable {
+                    if (isMove) onMoveToPlaylist?.invoke(plId, ids) else onAddToPlaylist(plId, ids)
+                    playlistPick = null
+                    selectedTrackIds = emptySet()
+                  }
+                  .padding(vertical = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, tint = skin.accent)
+              Spacer(Modifier.width(10.dp))
+              Text(plName, color = TextPrimary)
+            }
+          }
+        }
+      },
+      confirmButton = { TextButton(onClick = { playlistPick = null }) { Text(if (isEn) "Cancel" else "취소") } },
+    )
+  }
+  var showAutoTagDialog by remember { mutableStateOf(false) }
+  if (showAutoTagDialog) {
+    var replaceCover by remember { mutableStateOf(false) }
+    val n = selectedTrackIds.size
+    androidx.compose.material3.AlertDialog(
+      onDismissRequest = { showAutoTagDialog = false },
+      title = { Text(if (isEn) "Auto-tag & original covers" else "태그 자동 수정 · 원본 앨범 커버") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+          Text(
+            if (isEn) "$n tracks · about ${(n * 3 + 59) / 60} min (3 s per track)."
+            else "${n}곡 · 약 ${(n * 3 + 59) / 60}분 걸립니다(검색 서버 제한 때문에 3초에 1곡).",
+          )
+          Text(
+            if (isEn) "Titles and artists are sent to Apple iTunes song search. Only matching songs are changed; others just get their titles cleaned."
+            else "곡 제목과 가수 이름을 Apple iTunes 곡 검색으로 보내 찾습니다. 제목·가수가 맞는 곡만 바꾸고, 못 찾은 곡은 제목의 잡음만 정리합니다. 앱 안의 정보만 바뀌고 음악 파일은 그대로입니다.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { replaceCover = !replaceCover }) {
+            androidx.compose.material3.Checkbox(checked = replaceCover, onCheckedChange = { replaceCover = it })
+            Text(if (isEn) "Replace existing covers with official ones" else "커버가 있는 곡도 공식 앨범 커버로 바꾸기")
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          onAutoTag(tracks.map { it.id }.filter { it in selectedTrackIds }, replaceCover)
+          showAutoTagDialog = false
+          selectedTrackIds = emptySet()
+          isSelectionMode = false
+        }) { Text(if (isEn) "Start" else "시작") }
+      },
+      dismissButton = { TextButton(onClick = { showAutoTagDialog = false }) { Text(if (isEn) "Cancel" else "취소") } },
+    )
+  }
+  tagEditTrack?.let { t ->
+    TrackTagEditDialog(
+      track = t,
+      isEn = isEn,
+      onDismiss = { tagEditTrack = null },
+      onSave = { title, artist, album, genre ->
+        onSaveTags(t.id, title, artist, album, genre)
+        tagEditTrack = null
+      },
+    )
+  }
 
-  val filtered =
+  // 끌어서 순서 바꾸는 동안은 화면 안의 목록만 바꾸고(끊김 없이), 손을 떼면 한 번만 저장한다
+  var dragOrder by remember { mutableStateOf<List<TrackItem>?>(null) }
+  var dragFromIndex by remember { mutableIntStateOf(-1) }
+  val baseFiltered =
     remember(tracks, query) {
       if (query.isBlank()) tracks
       else tracks.filter {
         it.title.contains(query, ignoreCase = true) || it.artist.contains(query, ignoreCase = true)
       }
     }
+
+  val filtered = dragOrder ?: baseFiltered
 
   LaunchedEffect(tracks) {
     val validIds = tracks.mapTo(mutableSetOf()) { it.id }
@@ -153,14 +268,26 @@ fun CollectionDetailScreen(
   val maxAutoScrollStepPx = with(density) { 12.dp.toPx() }
 
   var draggedTrackId by remember { mutableStateOf<String?>(null) }
+  LaunchedEffect(tracks) { if (draggedTrackId == null) dragOrder = null }
   var dragOffsetY by remember { mutableFloatStateOf(0f) }
+  // 손가락이 가리키는 끌린 곡의 가운데(화면 좌표). 끌린 줄은 이 자리에 그대로 그려 끊김이 없게 한다
+  var fingerCenter by remember { mutableFloatStateOf(0f) }
+  var indexBase by remember { mutableIntStateOf(0) }
   var autoScrollSpeedPx by remember { mutableFloatStateOf(0f) }
 
   val latestTracks by rememberUpdatedState(filtered)
   val latestOnMoveTrack by rememberUpdatedState(onMoveTrack)
 
+  fun commitDrag(trackId: String) {
+    val order = dragOrder
+    val to = order?.indexOfFirst { it.id == trackId } ?: -1
+    val from = dragFromIndex
+    dragFromIndex = -1
+    if (order != null && from >= 0 && to >= 0 && from != to) latestOnMoveTrack(from, to) else dragOrder = null
+  }
+
   fun tryReorderStep(trackId: String) {
-    val currentList = latestTracks
+    val currentList = dragOrder ?: latestTracks
     val curIdx = currentList.indexOfFirst { it.id == trackId }
     if (curIdx < 0) {
       autoScrollSpeedPx = 0f
@@ -172,7 +299,9 @@ fun CollectionDetailScreen(
       autoScrollSpeedPx = 0f
       return
     }
-    val draggedCenter = curInfo.offset + curInfo.size / 2f + dragOffsetY
+    // 목록 그리기가 바뀐 순서를 따라잡기 전에는 다음 자리 바꿈을 하지 않는다(왔다 갔다 막기)
+    if (curInfo.index - indexBase != curIdx) return
+    val draggedCenter = fingerCenter
     val viewportStart = listState.layoutInfo.viewportStartOffset.toFloat()
     val viewportEnd = listState.layoutInfo.viewportEndOffset.toFloat()
 
@@ -195,12 +324,10 @@ fun CollectionDetailScreen(
     val prevInfo = prevTrack?.let { p -> visibleItems.firstOrNull { it.key == p.id } }
 
     if (nextInfo != null && draggedCenter > nextInfo.offset + nextInfo.size / 2f) {
-      latestOnMoveTrack(curIdx, curIdx + 1)
-      dragOffsetY -= (nextInfo.offset - curInfo.offset)
+      dragOrder = currentList.toMutableList().apply { add(curIdx + 1, removeAt(curIdx)) }
       dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.MINOR_TICK)
     } else if (prevInfo != null && draggedCenter < prevInfo.offset + prevInfo.size / 2f) {
-      latestOnMoveTrack(curIdx, curIdx - 1)
-      dragOffsetY += (curInfo.offset - prevInfo.offset)
+      dragOrder = currentList.toMutableList().apply { add(curIdx - 1, removeAt(curIdx)) }
       dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.MINOR_TICK)
     }
   }
@@ -238,7 +365,7 @@ fun CollectionDetailScreen(
     LazyColumn(
       state = listState,
       modifier = Modifier.fillMaxSize().testTag("collection_detail_list"),
-      contentPadding = PaddingValues(bottom = 28.dp),
+      contentPadding = PaddingValues(bottom = if (isSelectionMode) 190.dp else 28.dp),
     ) {
       item(key = "top_bar") {
         SubScreenTopBar(
@@ -434,13 +561,44 @@ fun CollectionDetailScreen(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                  text = if (isEn) "Add Music Files" else "음악 파일 추가",
+                  text = if (isEn) "Add Files" else "파일 추가",
                   style = MaterialTheme.typography.labelLarge,
                   fontWeight = FontWeight.Bold,
                   color = Color.White,
                 )
               }
-              if (allLibraryTracks.isNotEmpty()) {
+              Row(
+                modifier =
+                  Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(SquircleShapeMedium)
+                    .background(Color.White.copy(alpha = 0.09f))
+                    .border(0.9.dp, Color.White.copy(alpha = 0.18f), SquircleShapeMedium)
+                    .clickable(onClick = onPickAudioFolder)
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .testTag("collection_add_folder_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.CreateNewFolder,
+                  contentDescription = null,
+                  tint = skin.accent,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                  text = if (isEn) "Add Folder" else "폴더 추가",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.SemiBold,
+                  color = TextPrimary,
+                )
+              }
+            }
+            if (allLibraryTracks.isNotEmpty()) {
+              Spacer(Modifier.height(10.dp))
+              Row(modifier = Modifier.fillMaxWidth()) {
                 Row(
                   modifier =
                     Modifier
@@ -477,8 +635,8 @@ fun CollectionDetailScreen(
             Spacer(Modifier.height(10.dp))
             Text(
               text =
-                if (isEn) "Press & hold any track or drag the handle up/down to reorder playback"
-                else "파일을 길게 누르거나 핸들을 잡고 위·아래로 이동하면 재생 순서가 바뀝니다",
+                if (isEn) "Tap ⋮⋮ for menu (delete, move, tags, add to playlist) · drag it to reorder"
+                else "⋮⋮ 단추: 누르면 메뉴(삭제·이동·태그 편집·재생목록에 추가), 끌면 순서 바꾸기",
               style = MaterialTheme.typography.bodySmall,
               color = TextSecondary,
               modifier = Modifier.fillMaxWidth(),
@@ -486,83 +644,6 @@ fun CollectionDetailScreen(
           }
 
           Spacer(Modifier.height(10.dp))
-        }
-      }
-
-      if (isSelectionMode && canDeleteTracks) {
-        item(key = "selection_action_bar") {
-          Column(
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .clip(SquircleShapeLarge)
-                .background(Color.White.copy(alpha = 0.09f))
-                .border(0.9.dp, skin.accent.copy(alpha = 0.45f), SquircleShapeLarge)
-                .padding(12.dp)
-                .testTag("collection_selection_bar"),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Text(
-              text =
-                if (isEn) "Tap files below to select or deselect (${selectedTrackIds.size}/${filtered.size})"
-                else "아래 파일을 눌러 선택하거나 선택 해제하세요 (${selectedTrackIds.size}/${filtered.size}곡 선택됨)",
-              style = MaterialTheme.typography.labelMedium,
-              color = TextPrimary,
-              fontWeight = FontWeight.SemiBold,
-            )
-            Row(
-              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              val hasSelected = selectedTrackIds.isNotEmpty()
-              SelectionActionChip(
-                icon = Icons.Rounded.DeleteOutline,
-                label = if (isEn) "Delete (${selectedTrackIds.size})" else "삭제 (${selectedTrackIds.size})",
-                enabled = hasSelected,
-                containerColor = if (hasSelected) Color(0xFFD9383A) else Color.White.copy(alpha = 0.06f),
-                contentColor = if (hasSelected) Color.White else TextSecondary,
-                onClick = {
-                  val toDelete = selectedTrackIds.toList()
-                  if (toDelete.isNotEmpty()) {
-                    onDeleteSelectedTracks(toDelete)
-                    selectedTrackIds = emptySet()
-                  }
-                },
-                modifier = Modifier.testTag("collection_delete_selected_button"),
-              )
-              SelectionActionChip(
-                icon = Icons.Rounded.SelectAll,
-                label = if (isEn) "Select All" else "전체 선택",
-                enabled = filtered.isNotEmpty() && selectedTrackIds.size < filtered.size,
-                containerColor = Color.White.copy(alpha = 0.1f),
-                contentColor = TextPrimary,
-                onClick = { selectedTrackIds = filtered.mapTo(mutableSetOf()) { it.id } },
-                modifier = Modifier.testTag("collection_select_all_button"),
-              )
-              SelectionActionChip(
-                icon = Icons.Rounded.Deselect,
-                label = if (isEn) "Deselect All" else "전체 선택 해제",
-                enabled = hasSelected,
-                containerColor = Color.White.copy(alpha = 0.1f),
-                contentColor = if (hasSelected) TextPrimary else TextSecondary,
-                onClick = { selectedTrackIds = emptySet() },
-                modifier = Modifier.testTag("collection_deselect_all_button"),
-              )
-              SelectionActionChip(
-                icon = Icons.Rounded.Close,
-                label = if (isEn) "Cancel Select" else "선택 해제",
-                enabled = true,
-                containerColor = skin.accent.copy(alpha = 0.22f),
-                contentColor = Color.White,
-                onClick = {
-                  selectedTrackIds = emptySet()
-                  isSelectionMode = false
-                },
-                modifier = Modifier.testTag("collection_exit_select_button"),
-              )
-            }
-          }
         }
       }
 
@@ -722,7 +803,13 @@ fun CollectionDetailScreen(
                 .then(if (!isDragged) Modifier.animateItem() else Modifier)
                 .zIndex(if (isDragged) 2f else 0f)
                 .graphicsLayer {
-                  translationY = if (isDragged) dragOffsetY else 0f
+                  translationY =
+                    if (isDragged) {
+                      listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == track.id }
+                        ?.let { fingerCenter - (it.offset + it.size / 2f) } ?: 0f
+                    } else {
+                      0f
+                    }
                   scaleX = if (isDragged) 1.02f else 1f
                   scaleY = if (isDragged) 1.02f else 1f
                 }
@@ -731,27 +818,35 @@ fun CollectionDetailScreen(
               Modifier.pointerInput(track.id) {
                 detectDragGesturesAfterLongPress(
                   onDragStart = {
+                    dragOrder = filtered
+                    dragFromIndex = idx
                     draggedTrackId = track.id
                     dragOffsetY = 0f
                     autoScrollSpeedPx = 0f
+                    listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == track.id }?.let { info ->
+                      fingerCenter = info.offset + info.size / 2f
+                      indexBase = info.index - idx
+                    }
                     dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.GRAB)
                   },
                   onDragEnd = {
                     if (draggedTrackId == track.id) {
                       dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.MAJOR_MILESTONE)
                     }
+                    commitDrag(track.id)
                     draggedTrackId = null
                     dragOffsetY = 0f
                     autoScrollSpeedPx = 0f
                   },
                   onDragCancel = {
+                    commitDrag(track.id)
                     draggedTrackId = null
                     dragOffsetY = 0f
                     autoScrollSpeedPx = 0f
                   },
                   onDrag = { change, dragAmount ->
                     change.consume()
-                    dragOffsetY += dragAmount.y
+                    fingerCenter += dragAmount.y
                     tryReorderStep(track.id)
                   },
                 )
@@ -761,27 +856,35 @@ fun CollectionDetailScreen(
               Modifier.pointerInput(track.id) {
                 detectVerticalDragGestures(
                   onDragStart = {
+                    dragOrder = filtered
+                    dragFromIndex = idx
                     draggedTrackId = track.id
                     dragOffsetY = 0f
                     autoScrollSpeedPx = 0f
+                    listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == track.id }?.let { info ->
+                      fingerCenter = info.offset + info.size / 2f
+                      indexBase = info.index - idx
+                    }
                     dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.GRAB)
                   },
                   onDragEnd = {
                     if (draggedTrackId == track.id) {
                       dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.MAJOR_MILESTONE)
                     }
+                    commitDrag(track.id)
                     draggedTrackId = null
                     dragOffsetY = 0f
                     autoScrollSpeedPx = 0f
                   },
                   onDragCancel = {
+                    commitDrag(track.id)
                     draggedTrackId = null
                     dragOffsetY = 0f
                     autoScrollSpeedPx = 0f
                   },
                   onVerticalDrag = { change, dragAmount ->
                     change.consume()
-                    dragOffsetY += dragAmount
+                    fingerCenter += dragAmount
                     tryReorderStep(track.id)
                   },
                 )
@@ -798,10 +901,14 @@ fun CollectionDetailScreen(
               isEn = isEn,
               onClick = { onPlayTracks(filtered, idx, false) },
               onFavoriteClick = { onToggleFavorite(track.id) },
-              onEnterSelectForTrack = {
-                isSelectionMode = true
-                selectedTrackIds = setOf(track.id)
-              },
+              // 줄의 연필 단추: 이 곡의 태그 정보를 바로 수정(여러 곡 선택은 위쪽 '선택·삭제')
+              onEnterSelectForTrack = { tagEditTrack = track },
+              onMenuDelete = { onDeleteSelectedTracks(listOf(track.id)) },
+              onMenuToTop = { onMoveSelectedToEdge(setOf(track.id), true) },
+              onMenuToBottom = { onMoveSelectedToEdge(setOf(track.id), false) },
+              onMenuAddTo = if (playlistTargets.isNotEmpty()) ({ playlistPick = listOf(track.id) to false }) else null,
+              onMenuMoveTo =
+                if (playlistTargets.isNotEmpty() && onMoveToPlaylist != null) ({ playlistPick = listOf(track.id) to true }) else null,
               onMoveUp = {
                 if (canMoveUp) {
                   dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.MINOR_TICK)
@@ -829,18 +936,167 @@ fun CollectionDetailScreen(
               showPlayCount = showPlayCounts,
               onClick = { onPlayTracks(filtered, idx, false) },
               onFavoriteClick = { onToggleFavorite(track.id) },
-              onMoreClick = {
-                if (canDeleteTracks) {
-                  isSelectionMode = true
-                  selectedTrackIds = setOf(track.id)
-                } else {
-                  onToggleFavorite(track.id)
-                }
-              },
+              onMoreClick = { tagEditTrack = track },
               modifier = Modifier.padding(horizontal = 8.dp).testTag("collection_track_row_$idx"),
             )
           }
         }
+      }
+    }
+    // 선택 단추 줄: 화면 아래에 고정(목록을 내려도 보인다)
+    if (isSelectionMode && canDeleteTracks) {
+      Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+      Column(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .clip(SquircleShapeLarge)
+            .background(Color(0xF2181A20))
+            .border(0.9.dp, skin.accent.copy(alpha = 0.45f), SquircleShapeLarge)
+            .padding(12.dp)
+            .testTag("collection_selection_bar"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(
+          text =
+            if (isEn) "Tap files to select (${selectedTrackIds.size}/${filtered.size})"
+            else "곡을 눌러 선택 (${selectedTrackIds.size}/${filtered.size}곡 선택됨) · 옆으로 밀면 단추가 더 있어요",
+          style = MaterialTheme.typography.labelMedium,
+          color = TextPrimary,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          val hasSelected = selectedTrackIds.isNotEmpty()
+          SelectionActionChip(
+            icon = Icons.Rounded.DeleteOutline,
+            label = if (isEn) "Delete (${selectedTrackIds.size})" else "삭제 (${selectedTrackIds.size})",
+            enabled = hasSelected,
+            containerColor = if (hasSelected) Color(0xFFD9383A) else Color.White.copy(alpha = 0.06f),
+            contentColor = if (hasSelected) Color.White else TextSecondary,
+            onClick = {
+              val toDelete = selectedTrackIds.toList()
+              if (toDelete.isNotEmpty()) {
+                onDeleteSelectedTracks(toDelete)
+                selectedTrackIds = emptySet()
+              }
+            },
+            modifier = Modifier.testTag("collection_delete_selected_button"),
+          )
+          SelectionActionChip(
+            icon = Icons.Rounded.Edit,
+            label = if (isEn) "Edit Tags" else "태그 수정",
+            enabled = selectedTrackIds.size == 1,
+            containerColor = Color.White.copy(alpha = 0.1f),
+            contentColor = if (selectedTrackIds.size == 1) TextPrimary else TextSecondary,
+            onClick = { tagEditTrack = tracks.firstOrNull { it.id == selectedTrackIds.firstOrNull() } },
+            modifier = Modifier.testTag("collection_edit_tags_button"),
+          )
+          SelectionActionChip(
+            icon = Icons.Rounded.AutoAwesome,
+            label = if (isEn) "Auto-tag" else "태그 자동 수정",
+            enabled = hasSelected,
+            containerColor = Color.White.copy(alpha = 0.1f),
+            contentColor = if (hasSelected) TextPrimary else TextSecondary,
+            onClick = { showAutoTagDialog = true },
+            modifier = Modifier.testTag("collection_autotag_button"),
+          )
+          if (playlistTargets.isNotEmpty()) {
+            SelectionActionChip(
+              icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+              label = if (isEn) "Add to playlist" else "재생목록에 추가",
+              enabled = hasSelected,
+              containerColor = Color.White.copy(alpha = 0.1f),
+              contentColor = if (hasSelected) TextPrimary else TextSecondary,
+              onClick = { playlistPick = tracks.map { it.id }.filter { it in selectedTrackIds } to false },
+              modifier = Modifier.testTag("collection_add_to_playlist_button"),
+            )
+            if (onMoveToPlaylist != null) {
+              SelectionActionChip(
+                icon = Icons.Rounded.DriveFileMove,
+                label = if (isEn) "Move to playlist" else "다른 목록으로 이동",
+                enabled = hasSelected,
+                containerColor = Color.White.copy(alpha = 0.1f),
+                contentColor = if (hasSelected) TextPrimary else TextSecondary,
+                onClick = { playlistPick = tracks.map { it.id }.filter { it in selectedTrackIds } to true },
+                modifier = Modifier.testTag("collection_move_to_playlist_button"),
+              )
+            }
+          }
+          if (isReorderable && query.isBlank()) {
+            SelectionActionChip(
+              icon = Icons.Rounded.VerticalAlignTop,
+              label = if (isEn) "To top" else "맨 위로",
+              enabled = hasSelected,
+              containerColor = if (hasSelected) skin.accent else Color.White.copy(alpha = 0.06f),
+              contentColor = if (hasSelected) Color.White else TextSecondary,
+              onClick = { onMoveSelectedToEdge(selectedTrackIds, true) },
+              modifier = Modifier.testTag("collection_move_top_button"),
+            )
+            SelectionActionChip(
+              icon = Icons.Rounded.KeyboardArrowUp,
+              label = if (isEn) "Up" else "위로",
+              enabled = hasSelected,
+              containerColor = if (hasSelected) skin.accent else Color.White.copy(alpha = 0.06f),
+              contentColor = if (hasSelected) Color.White else TextSecondary,
+              onClick = { onMoveSelected(selectedTrackIds, true) },
+              modifier = Modifier.testTag("collection_move_up_button"),
+            )
+            SelectionActionChip(
+              icon = Icons.Rounded.KeyboardArrowDown,
+              label = if (isEn) "Down" else "아래로",
+              enabled = hasSelected,
+              containerColor = if (hasSelected) skin.accent else Color.White.copy(alpha = 0.06f),
+              contentColor = if (hasSelected) Color.White else TextSecondary,
+              onClick = { onMoveSelected(selectedTrackIds, false) },
+              modifier = Modifier.testTag("collection_move_down_button"),
+            )
+            SelectionActionChip(
+              icon = Icons.Rounded.VerticalAlignBottom,
+              label = if (isEn) "To bottom" else "맨 아래로",
+              enabled = hasSelected,
+              containerColor = if (hasSelected) skin.accent else Color.White.copy(alpha = 0.06f),
+              contentColor = if (hasSelected) Color.White else TextSecondary,
+              onClick = { onMoveSelectedToEdge(selectedTrackIds, false) },
+              modifier = Modifier.testTag("collection_move_bottom_button"),
+            )
+          }
+          SelectionActionChip(
+            icon = Icons.Rounded.SelectAll,
+            label = if (isEn) "Select All" else "전체 선택",
+            enabled = filtered.isNotEmpty() && selectedTrackIds.size < filtered.size,
+            containerColor = Color.White.copy(alpha = 0.1f),
+            contentColor = TextPrimary,
+            onClick = { selectedTrackIds = filtered.mapTo(mutableSetOf()) { it.id } },
+            modifier = Modifier.testTag("collection_select_all_button"),
+          )
+          SelectionActionChip(
+            icon = Icons.Rounded.Deselect,
+            label = if (isEn) "Deselect All" else "전체 선택 해제",
+            enabled = hasSelected,
+            containerColor = Color.White.copy(alpha = 0.1f),
+            contentColor = if (hasSelected) TextPrimary else TextSecondary,
+            onClick = { selectedTrackIds = emptySet() },
+            modifier = Modifier.testTag("collection_deselect_all_button"),
+          )
+          SelectionActionChip(
+            icon = Icons.Rounded.Close,
+            label = if (isEn) "Cancel Select" else "선택 해제",
+            enabled = true,
+            containerColor = skin.accent.copy(alpha = 0.22f),
+            contentColor = Color.White,
+            onClick = {
+              selectedTrackIds = emptySet()
+              isSelectionMode = false
+            },
+            modifier = Modifier.testTag("collection_exit_select_button"),
+          )
+        }
+      }
+
       }
     }
   }
@@ -995,6 +1251,11 @@ private fun ReorderableCollectionTrackRow(
   onMoveUp: () -> Unit,
   onMoveDown: () -> Unit,
   dragHandleModifier: Modifier,
+  onMenuDelete: () -> Unit = {},
+  onMenuToTop: () -> Unit = {},
+  onMenuToBottom: () -> Unit = {},
+  onMenuAddTo: (() -> Unit)? = null,
+  onMenuMoveTo: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val moveUpLabel = if (isEn) "Move Up" else "위로 이동"
@@ -1088,27 +1349,54 @@ private fun ReorderableCollectionTrackRow(
       modifier = Modifier.minimumInteractiveComponentSize(),
     ) {
       Icon(
-        imageVector = Icons.Rounded.Checklist,
-        contentDescription = if (isEn) "Select track" else "선택",
+        imageVector = Icons.Rounded.Edit,
+        contentDescription = if (isEn) "Edit tags of ${track.title}" else "${track.title} 태그 수정",
         tint = TextSecondary,
         modifier = Modifier.size(19.dp),
       )
     }
+    // 세로 두 줄 단추: 누르면 메뉴(삭제·이동·태그 편집·재생목록에 추가), 끌면 순서 바꾸기
+    var menuOpen by remember { mutableStateOf(false) }
     Box(
       modifier =
         Modifier
           .size(48.dp)
           .clip(CircleShape)
+          .pointerInput(track.id) { detectTapGestures(onTap = { menuOpen = true }) }
           .then(dragHandleModifier)
           .testTag("collection_drag_handle_${track.id}"),
       contentAlignment = Alignment.Center,
     ) {
       Icon(
-        imageVector = Icons.Rounded.DragHandle,
-        contentDescription = if (isEn) "Drag to reorder ${track.title}" else "${track.title} 순서 이동",
+        imageVector = Icons.Rounded.DragIndicator,
+        contentDescription = if (isEn) "Menu or drag to reorder ${track.title}" else "${track.title} 메뉴 · 끌어서 순서 이동",
         tint = if (isDragged) Color.White else TextSecondary,
-        modifier = Modifier.size(22.dp),
+        modifier = Modifier.size(24.dp),
       )
+      DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+        @Composable
+        fun entry(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color = TextPrimary, action: () -> Unit) =
+          DropdownMenuItem(
+            text = { Text(label, color = color) },
+            leadingIcon = { Icon(icon, contentDescription = null, tint = color) },
+            onClick = {
+              menuOpen = false
+              action()
+            },
+          )
+        entry(if (isEn) "Edit tags" else "태그 편집", Icons.Rounded.Edit, action = onEnterSelectForTrack)
+        onMenuAddTo?.let { entry(if (isEn) "Add to playlist" else "재생목록에 추가", Icons.AutoMirrored.Rounded.PlaylistAdd, action = it) }
+        onMenuMoveTo?.let { entry(if (isEn) "Move to playlist" else "다른 재생목록으로 이동", Icons.Rounded.DriveFileMove, action = it) }
+        if (canMoveUp) {
+          entry(if (isEn) "Move to top" else "맨 위로 이동", Icons.Rounded.VerticalAlignTop, action = onMenuToTop)
+          entry(if (isEn) "Move up" else "위로 한 칸", Icons.Rounded.KeyboardArrowUp, action = onMoveUp)
+        }
+        if (canMoveDown) {
+          entry(if (isEn) "Move down" else "아래로 한 칸", Icons.Rounded.KeyboardArrowDown, action = onMoveDown)
+          entry(if (isEn) "Move to bottom" else "맨 아래로 이동", Icons.Rounded.VerticalAlignBottom, action = onMenuToBottom)
+        }
+        entry(if (isEn) "Remove from list" else "이 목록에서 삭제", Icons.Rounded.DeleteOutline, Color(0xFFFF5A5F), action = onMenuDelete)
+      }
     }
   }
 }

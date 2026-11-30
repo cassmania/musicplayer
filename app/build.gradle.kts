@@ -15,10 +15,10 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.macamp.rxqmzp"
-    minSdk = 24
+    minSdk = 34 // 받기 엔진 jar가 쓰는 java.lang.Record 가 안드로이드 14(34)부터 기본 제공
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -106,6 +106,15 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.session)
   implementation(libs.androidx.media3.ui)
+  // FFmpeg 소리 디코더(AC3·E-AC3·DTS·TrueHD·ALAC 등), LGPL-3.0 — 비디오·음악 재생 보조
+  implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+  // 받기 엔진(NewPipe Extractor 등). 판은 libs/VERSIONS.txt
+  implementation(mapOf("name" to "jsoup", "ext" to "jar"))
+  implementation(mapOf("name" to "jump3r", "ext" to "jar"))
+  implementation(mapOf("name" to "nanojson", "ext" to "jar"))
+  implementation(mapOf("name" to "newpipe", "ext" to "jar"))
+  implementation(mapOf("name" to "protobuf-javalite", "ext" to "jar"))
+  implementation(mapOf("name" to "rhino", "ext" to "jar"))
   implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)

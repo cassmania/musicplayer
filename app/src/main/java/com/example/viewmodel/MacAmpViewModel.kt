@@ -163,7 +163,6 @@ data class MacAmpUiState(
   val isMultiSelectMode: Boolean = false,
   val otaStatus: OtaCheckResult? = null,
   val isCheckingOta: Boolean = false,
-  val dismissedApkUpdateTag: String? = null,
   val isScanning: Boolean = false,
   val snackbarMessage: String? = null,
   val lyricsState: LyricsState = LyricsState.Idle,
@@ -212,6 +211,22 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   private val navFilterFlow = MutableStateFlow(NavFilterState())
   private val otaFlow = MutableStateFlow<OtaCheckResult?>(null)
   private val loadingFlagsFlow = MutableStateFlow(LoadingFlags())
+  private val missingFolderFlow = MutableStateFlow<Uri?>(null)
+  /** 권한이 없어 재생할 수 없는 폴더. 화면이 폴더 선택 창을 띄워 다시 허용받는다. */
+  val missingFolderGrant: StateFlow<Uri?> = missingFolderFlow
+  private var lastPromptedFolder: Uri? = null
+
+  private suspend fun checkStorageAccess() {
+    val missing = repository.repairStorageAccess()
+    if (missing != null && missing != lastPromptedFolder) {
+      lastPromptedFolder = missing
+      missingFolderFlow.value = missing
+    }
+  }
+
+  fun consumeMissingFolderPrompt() {
+    missingFolderFlow.value = null
+  }
   private val lyricsFlow = MutableStateFlow<LyricsState>(LyricsState.Idle)
   private val aiCoverArtFlow = MutableStateFlow<AiCoverArtState>(AiCoverArtState.Idle)
   private val optimisticPlaylistOrderFlow = MutableStateFlow<Map<Long, List<String>>>(emptyMap())
@@ -242,7 +257,6 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     val isCheckingOta: Boolean = false,
     val isScanning: Boolean = false,
     val snackbarMessage: String? = null,
-    val dismissedApkUpdateTag: String? = null,
   )
 
   private val libraryCombined =
@@ -374,7 +388,6 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         isMultiSelectMode = nav.isMultiSelectMode,
         otaStatus = aux.ota,
         isCheckingOta = aux.flags.isCheckingOta,
-        dismissedApkUpdateTag = aux.flags.dismissedApkUpdateTag,
         isScanning = aux.flags.isScanning,
         snackbarMessage = aux.flags.snackbarMessage,
         lyricsState = aux.lyricsAndAi.first,
@@ -395,6 +408,13 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   init {
     viewModelScope.launch {
       repository.initializeLibraryWithoutDemoTracks()
+      repository.restoreOriginalArtwork()
+      checkStorageAccess()
+      val libDupes = repository.removeDuplicateTracks()
+      val plDupes = repository.removeDuplicatePlaylistTracks()
+      if (libDupes + plDupes > 0) {
+        showMessage("중복 곡 정리: 보관함 ${libDupes}곡, 재생목록 ${plDupes}곡 (파일은 그대로)")
+      }
       val settings = settingsStore.settingsFlow.first()
       checkOtaUpdates(silent = true, customUrl = settings.customOtaFeedUrl, bundleVer = settings.installedBundleVersion)
     }
@@ -685,6 +705,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
             .setTitle(title)
             .setArtist(artist)
             .setAlbumTitle(album)
+            .setArtworkUri(artworkUri?.takeIf { it.isNotBlank() }?.let(Uri::parse))
             .build(),
         )
         .build()
@@ -922,6 +943,18 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     )
   }
 
+  /** 재생이 끝난 뒤 다시 누르면 애청곡 재생목록으로 이어 간다(방금 곡이 그 안에 있으면 다음 곡부터). */
+  private fun playBelovedAfterEnd(last: TrackItem?): Boolean {
+    val state = uiState.value
+    val pl = state.playlists.firstOrNull { it.name == MusicRepository.SYSTEM_FOLDER_BELOVED } ?: return false
+    val byId = state.tracks.associateBy { it.id }
+    val tracks = pl.trackIds.mapNotNull { byId[it] }
+    if (tracks.isEmpty()) return false
+    val at = last?.let { l -> tracks.indexOfFirst { it.id == l.id } } ?: -1
+    playPlaylistTracks(pl.id, tracks, (at + 1) % tracks.size, state.playback.shuffleEnabled)
+    return true
+  }
+
   fun togglePlayPause() {
     val controller = mediaController
     val state = uiState.value
@@ -948,6 +981,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       }
       return
     }
+    if (controller.playbackState == Player.STATE_ENDED && playBelovedAfterEnd(current)) return
     when (GainRampTelemetry.status.value.phase) {
       GainRampPhase.RAMPING_DOWN -> controller.play()
       GainRampPhase.RAMPING_UP -> controller.pause()
@@ -1350,6 +1384,22 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  /** 곡을 다른 재생목록으로 옮긴다: 대상에 넣고(중복은 건너뜀) 이 목록에서 뺀다. */
+  fun moveTracksToPlaylist(fromPlaylistId: Long, toPlaylistId: Long, trackIds: List<String>) {
+    if (trackIds.isEmpty() || fromPlaylistId == toPlaylistId) return
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    viewModelScope.launch {
+      repository.addTracksToPlaylist(toPlaylistId, trackIds)
+      repository.removeTracksFromPlaylist(fromPlaylistId, trackIds)
+      optimisticPlaylistOrderFlow.update { map ->
+        val existing = map[fromPlaylistId] ?: return@update map
+        map + (fromPlaylistId to existing.filterNot { it in trackIds })
+      }
+      val name = uiState.value.playlists.firstOrNull { it.id == toPlaylistId }?.name ?: ""
+      showMessage(if (isEn) "Moved ${trackIds.size} track(s) to $name" else "'$name'(으)로 ${trackIds.size}곡을 옮겼습니다")
+    }
+  }
+
   fun removeTracksFromPlaylist(playlistId: Long, trackIds: List<String>) {
     if (trackIds.isEmpty()) return
     val isEn = uiState.value.settings.language == LanguageMode.EN
@@ -1370,7 +1420,81 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     val playlist = uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
     val newIds = QueueManager.moveTrackId(playlist.trackIds, fromIndex, toIndex)
     if (newIds == playlist.trackIds) return
+    applyPlaylistOrder(playlistId, newIds, listOf(fromIndex to toIndex))
+  }
 
+  /** 선택한 곡들을 한 칸 위(up) 또는 아래로 옮긴다. 맨 끝에 닿은 곡은 그대로 둔다. */
+  fun movePlaylistTracksStep(playlistId: Long, selectedIds: Set<String>, up: Boolean) {
+    val playlist = uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+    val ids = (optimisticPlaylistOrderFlow.value[playlistId] ?: playlist.trackIds).toMutableList()
+    val swaps = mutableListOf<Pair<Int, Int>>()
+    val order = if (up) ids.indices else ids.indices.reversed()
+    for (i in order) {
+      val j = if (up) i - 1 else i + 1
+      if (ids[i] in selectedIds && j in ids.indices && ids[j] !in selectedIds) {
+        java.util.Collections.swap(ids, i, j)
+        swaps += i to j
+      }
+    }
+    if (swaps.isNotEmpty()) applyPlaylistOrder(playlistId, ids, swaps)
+  }
+
+  /** 선택한 곡들을 맨 위(top) 또는 맨 아래로. 선택한 곡끼리 순서는 그대로. */
+  fun movePlaylistTracksToEdge(playlistId: Long, selectedIds: Set<String>, top: Boolean) {
+    val playlist = uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+    val ids = optimisticPlaylistOrderFlow.value[playlistId] ?: playlist.trackIds
+    val (picked, rest) = ids.partition { it in selectedIds }
+    val target = if (top) picked + rest else rest + picked
+    if (target == ids) return
+    // 재생 대기열에도 같은 순서를 주려면 한 칸씩 옮기는 목록이 필요하다
+    val cur = ids.toMutableList()
+    val moves = mutableListOf<Pair<Int, Int>>()
+    for (i in target.indices) {
+      if (cur[i] != target[i]) {
+        val j = cur.indexOf(target[i])
+        cur.add(i, cur.removeAt(j))
+        moves += j to i
+      }
+    }
+    applyPlaylistOrder(playlistId, target, moves)
+    showMessage(selectedIds.size.toString() + "곡을 " + (if (top) "맨 위로" else "맨 아래로") + " 옮겼습니다")
+  }
+
+  private var autoTagJob: Job? = null
+
+  /** 태그 자동 수정·원본 커버(3초에 1곡 — 검색 서버 제한). 진행은 알림 줄로 보여 준다. */
+  fun autoTagTracks(trackIds: List<String>, replaceCover: Boolean) {
+    if (trackIds.isEmpty()) return
+    if (autoTagJob?.isActive == true) {
+      showMessage("이미 태그 자동 수정이 돌고 있습니다")
+      return
+    }
+    autoTagJob =
+      viewModelScope.launch {
+        var fixed = 0
+        var notFound = 0
+        var failed = 0
+        trackIds.forEachIndexed { i, id ->
+          when (repository.autoTagTrack(id, replaceCover)) {
+            1 -> fixed++
+            2 -> notFound++
+            3 -> failed++
+          }
+          if (i % 5 == 0 || i == trackIds.lastIndex) {
+            showMessage("태그 자동 수정 " + (i + 1) + "/" + trackIds.size + " · 고친 곡 " + fixed)
+          }
+          delay(3000L)
+        }
+        showMessage("태그 자동 수정 끝 · 고친 곡 " + fixed + (if (notFound > 0) " · 못 찾음 $notFound" else "") + (if (failed > 0) " · 실패 $failed" else ""))
+      }
+  }
+
+  fun stopAutoTag() {
+    autoTagJob?.cancel()
+    showMessage("태그 자동 수정을 멈췄습니다")
+  }
+
+  private fun applyPlaylistOrder(playlistId: Long, newIds: List<String>, moves: List<Pair<Int, Int>>) {
     optimisticPlaylistOrderFlow.update { it + (playlistId to newIds) }
 
     // Keep live playback order synchronized if this folder is actively playing (unshuffled)
@@ -1392,11 +1516,10 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       mediaController?.let { controller ->
         if (
           controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS) &&
-            fromIndex in 0 until controller.mediaItemCount &&
-            toIndex in 0 until controller.mediaItemCount &&
-            controller.mediaItemCount == current.queueEntries.size
+            controller.mediaItemCount == current.queueEntries.size &&
+            moves.all { (f, t) -> f in 0 until controller.mediaItemCount && t in 0 until controller.mediaItemCount }
         ) {
-          controller.moveMediaItem(fromIndex, toIndex)
+          moves.forEach { (f, t) -> controller.moveMediaItem(f, t) }
         }
       }
     }
@@ -1484,10 +1607,23 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  fun importFolderToPlaylist(treeUri: Uri, playlistId: Long) {
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    viewModelScope.launch {
+      loadingFlagsFlow.update { it.copy(isScanning = true) }
+      val added = repository.importTreeToPlaylist(treeUri, playlistId)
+      checkStorageAccess()
+      loadingFlagsFlow.update { it.copy(isScanning = false) }
+      val name = uiState.value.playlists.firstOrNull { it.id == playlistId }?.name ?: ""
+      showMessage(if (isEn) "Added $added track(s) from folder to $name" else "폴더에서 ${added}곡을 '$name'에 추가했습니다")
+    }
+  }
+
   fun scanVaultFolder(treeUri: Uri) {
     viewModelScope.launch {
       loadingFlagsFlow.update { it.copy(isScanning = true) }
       val added = repository.scanVaultTree(treeUri)
+      checkStorageAccess()
       loadingFlagsFlow.update { it.copy(isScanning = false) }
       showMessage("Vault 폴더에서 ${added}곡을 스캔했습니다")
     }
@@ -1751,8 +1887,8 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     val isEn = uiState.value.settings.language == LanguageMode.EN
     showMessage(
       if (v) {
-        if (isEn) "True gapless playback enabled (sample-accurate Media3 pipeline)"
-        else "트루 갭리스 재생 활성화 (Media3 무손실 무간격 전환)"
+        if (isEn) "Gapless playback enabled (ExoPlayer clipping & micro-crossfade)"
+        else "갭리스 재생 활성화 (ExoPlayer 클리핑 · 심리스 전환)"
       } else {
         if (isEn) "Gapless playback disabled" else "갭리스 재생 비활성화"
       },
@@ -1804,67 +1940,22 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   fun setLanguage(lang: LanguageMode) = viewModelScope.launch { settingsStore.setLanguage(lang) }
   fun setCustomOtaUrl(url: String) = viewModelScope.launch { settingsStore.setCustomOtaFeedUrl(url) }
 
-  fun dismissApkUpdatePrompt(tagOrVersion: String) {
-    loadingFlagsFlow.update { it.copy(dismissedApkUpdateTag = tagOrVersion) }
-  }
-
-  fun saveAndCheckUpdates(urlOrRepo: String) {
-    val clean = urlOrRepo.trim()
-    val bundleVer = uiState.value.settings.installedBundleVersion
-    viewModelScope.launch {
-      settingsStore.setCustomOtaFeedUrl(clean)
-      checkOtaUpdatesInternal(
-        silent = false,
-        customUrl = clean,
-        bundleVer = bundleVer,
-      )
-    }
-  }
-
   fun checkOtaUpdates(
     silent: Boolean = false,
     customUrl: String = uiState.value.settings.customOtaFeedUrl,
     bundleVer: String = uiState.value.settings.installedBundleVersion,
   ) {
     viewModelScope.launch {
-      checkOtaUpdatesInternal(
-        silent = silent,
-        customUrl = customUrl,
-        bundleVer = bundleVer,
-      )
-    }
-  }
-
-  private suspend fun checkOtaUpdatesInternal(
-    silent: Boolean,
-    customUrl: String,
-    bundleVer: String,
-  ) {
-    if (!silent) loadingFlagsFlow.update { it.copy(isCheckingOta = true) }
-    val result = otaManager.checkForUpdates(bundleVer, customUrl)
-    otaFlow.value = result
-    if (!silent) {
-      loadingFlagsFlow.update { it.copy(isCheckingOta = false) }
-      val apkUpdate = result.appReleaseUpdate
-      val isEn = uiState.value.settings.language == LanguageMode.EN
-      val msg =
-        when {
-          apkUpdate != null && apkUpdate.errorMessage != null ->
-            apkUpdate.errorMessage
-          apkUpdate?.hasAppUpdate == true ->
-            if (isEn) "New GitHub APK v${apkUpdate.latestVersion} available!"
-            else "GitHub 새 버전 APK (v${apkUpdate.latestVersion}) 업데이트 가능!"
-          result.hasBundleUpdate ->
-            if (isEn) "New bundle ${result.availableBundle.bundleVersion} available"
-            else "새 스킨·EQ 번들 ${result.availableBundle.bundleVersion} 업데이트 가능"
-          apkUpdate != null && apkUpdate.sourceKind != com.example.ota.GitHubSourceKind.UNCONFIGURED ->
-            if (isEn) "App v${apkUpdate.currentAppVersion} is up to date"
-            else "앱(v${apkUpdate.currentAppVersion})과 번들이 최신 버전입니다"
-          else ->
-            if (isEn) "Bundle (${bundleVer}) is up to date"
-            else "최신 번들(${bundleVer})을 사용 중입니다"
-        }
-      showMessage(msg)
+      if (!silent) loadingFlagsFlow.update { it.copy(isCheckingOta = true) }
+      val result = otaManager.checkForUpdates(bundleVer, customUrl)
+      otaFlow.value = result
+      if (!silent) {
+        loadingFlagsFlow.update { it.copy(isCheckingOta = false) }
+        showMessage(
+          if (result.hasUpdate) "새 번들 ${result.availableBundle.bundleVersion} 업데이트 가능"
+          else "최신 번들(${bundleVer})을 사용 중입니다",
+        )
+      }
     }
   }
 
@@ -1890,6 +1981,29 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       val ts = repository.exportBackupToUri(uri, uiState.value.settings)
       showMessage("데이터 백업 완료 ($ts)")
+    }
+  }
+
+  /** 이메일·PC로 보낼 백업 파일을 만들어 넘긴다(공유 창은 화면이 띄움). */
+  fun prepareBackupShare(onReady: (java.io.File) -> Unit) {
+    viewModelScope.launch {
+      val f = runCatching { repository.writeBackupForShare(uiState.value.settings) }.getOrNull()
+      if (f != null) onReady(f) else showMessage("백업 파일을 만들지 못했습니다")
+    }
+  }
+
+  fun saveCustomTheme(skin: com.example.model.SkinThemeModel) {
+    viewModelScope.launch {
+      repository.saveCustomTheme(skin)
+      settingsStore.updateSkin(skin.id)
+      showMessage("'${skin.nameKo}' 테마를 저장했습니다")
+    }
+  }
+
+  fun deleteCustomTheme(id: String) {
+    viewModelScope.launch {
+      if (uiState.value.settings.activeSkinId == id) settingsStore.updateSkin("royal_blue")
+      repository.deleteCustomTheme(id)
     }
   }
 
@@ -1981,7 +2095,8 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun generateAllMissingAlbumArt(style: AlbumArtStylePreset = AlbumArtStylePreset.AUTO) {
-    val targets = uiState.value.tracks.filter { TrackMetadataInspector.needsAiArtwork(it) }
+    // 원본 커버가 있는 곡은 덮어쓰지 않는다
+    val targets = uiState.value.tracks.filter { it.artworkUri.isNullOrBlank() }
     val isEn = uiState.value.settings.language == LanguageMode.EN
     if (targets.isEmpty()) {
       showMessage(if (isEn) "All tracks already have artwork and metadata" else "모든 곡에 이미 앨범 아트와 메타데이터가 있습니다")

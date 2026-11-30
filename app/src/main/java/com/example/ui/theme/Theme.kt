@@ -32,6 +32,7 @@ data class MacAmpSkinColors(
   val blurRadiusDp: Dp = 18.dp,
   val backdropGlowAlpha: Float = 0.34f,
   val sheetContainerColor: Color = Color(0xE01C120D),
+  val photoPath: String? = null,
 )
 
 @Stable
@@ -125,6 +126,7 @@ fun MacAmpDynamicThemeProvider(
       blurRadiusDp = blurRadiusDp,
       backdropGlowAlpha = backdropGlowAlpha,
       sheetContainerColor = sheetContainerColor,
+      photoPath = activeSkin.photoPath,
     )
 
   val controller =

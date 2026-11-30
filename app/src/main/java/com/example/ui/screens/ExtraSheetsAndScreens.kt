@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import kotlinx.coroutines.launch
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
@@ -32,11 +33,9 @@ import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,9 +82,6 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.MacAmpUiState
 
-import com.example.BuildConfig
-import com.example.ota.GitHubSourceKind
-
 @Composable
 fun OtaUpdateScreen(
   state: MacAmpUiState,
@@ -94,200 +90,49 @@ fun OtaUpdateScreen(
   onBack: () -> Unit,
   onGoHome: () -> Unit,
   onSaveFeedUrl: (String) -> Unit,
-  onCheckUpdates: (String) -> Unit,
+  onCheckUpdates: () -> Unit,
   onInstallBundle: () -> Unit,
-  onDownloadApkUpdate: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val isEn = state.settings.language == LanguageMode.EN
   val skin = LocalMacAmpSkin.current
   val ota = state.otaStatus
-  var feedUrl by remember(state.settings.customOtaFeedUrl) {
-    mutableStateOf(state.settings.customOtaFeedUrl)
+  val ctx = androidx.compose.ui.platform.LocalContext.current
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
+  val current = com.example.update.AppUpdater.installedVersion(ctx)
+  var latest by remember { mutableStateOf<com.example.update.AppUpdater.Release?>(null) }
+  var checked by remember { mutableStateOf(false) }
+  var checking by remember { mutableStateOf(false) }
+  var progress by remember { mutableStateOf<Float?>(null) }
+  var installing by remember { mutableStateOf(false) }
+  var error by remember { mutableStateOf("") }
+  val hasNew = latest?.let { com.example.update.AppUpdater.newer(it.version, current) } == true
+  val busy = checking || state.isCheckingOta || progress != null
+
+  fun check() {
+    if (busy) return
+    checking = true
+    error = ""
+    onCheckUpdates()
+    scope.launch {
+      latest = runCatching { com.example.update.AppUpdater.latest() }.getOrNull()
+      checked = true
+      checking = false
+      if (latest == null) error = "확인하지 못했습니다. 인터넷 연결을 확인해 주세요."
+    }
   }
+  androidx.compose.runtime.LaunchedEffect(Unit) { check() }
 
   Column(
-    modifier =
-      modifier
-        .fillMaxSize()
-        .verticalScroll(rememberScrollState())
-        .padding(bottom = 28.dp),
+    modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp),
   ) {
     SubScreenTopBar(
-      title = if (isEn) "App & OTA Updates" else "GitHub APK · 버전 업데이트",
+      title = if (isEn) "Update" else "버전 업데이트",
       onBack = onBack,
       onGoHome = onGoHome,
     )
 
-    val appUpdate = ota?.appReleaseUpdate
-    val apkTargetUrl = appUpdate?.apkDownloadUrl ?: appUpdate?.releasePageUrl
-
-    Column(
-      modifier = Modifier.padding(horizontal = 16.dp),
-      verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-      // GitHub APK Release Updater Card
-      Column(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .clip(SquircleShapeLarge)
-            .background(Color.White.copy(alpha = 0.08f))
-            .border(
-              width = 0.8.dp,
-              color =
-                if (appUpdate?.hasAppUpdate == true) skin.accent.copy(alpha = 0.7f)
-                else Color.White.copy(alpha = 0.16f),
-              shape = SquircleShapeLarge,
-            )
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Icon(
-            imageVector =
-              when {
-                appUpdate?.hasAppUpdate == true -> Icons.Rounded.SystemUpdate
-                appUpdate?.sourceKind != GitHubSourceKind.UNCONFIGURED && appUpdate?.errorMessage == null ->
-                  Icons.Rounded.CheckCircle
-                else -> Icons.Rounded.CloudDownload
-              },
-            contentDescription = null,
-            tint =
-              when {
-                appUpdate?.hasAppUpdate == true -> skin.accent
-                appUpdate?.errorMessage != null -> EqCrimson
-                appUpdate?.sourceKind != GitHubSourceKind.UNCONFIGURED -> Color(0xFF4ADE80)
-                else -> TextSecondary
-              },
-          )
-          Text(
-            text =
-              when {
-                appUpdate?.hasAppUpdate == true ->
-                  if (isEn) "New GitHub APK Ready (v${appUpdate.latestVersion})"
-                  else "GitHub 새 APK 버전 있음 (v${appUpdate.latestVersion})"
-                appUpdate?.errorMessage != null ->
-                  if (isEn) "GitHub Check Issue" else "GitHub 확인 오류"
-                appUpdate != null && appUpdate.sourceKind != GitHubSourceKind.UNCONFIGURED ->
-                  if (isEn) "Installed APK is Up to Date" else "설치된 APK가 최신 버전입니다"
-                else ->
-                  if (isEn) "Connect Your GitHub Repo" else "GitHub 저장소 연결 필요"
-              },
-            style = MaterialTheme.typography.titleMedium,
-            color = TextPrimary,
-          )
-        }
-
-        Text(
-          text =
-            if (isEn) {
-              "Installed: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})  ·  Latest: v${appUpdate?.latestVersion ?: BuildConfig.VERSION_NAME}"
-            } else {
-              "현재 설치: v${BuildConfig.VERSION_NAME} (빌드 ${BuildConfig.VERSION_CODE})  ·  GitHub 최신: v${appUpdate?.latestVersion ?: BuildConfig.VERSION_NAME}"
-            },
-          style = MaterialTheme.typography.labelMedium,
-          color = TextSecondary,
-        )
-
-        if (appUpdate?.errorMessage != null) {
-          Text(
-            text = appUpdate.errorMessage,
-            style = MaterialTheme.typography.bodySmall,
-            color = Color(0xFFFCA5A5),
-          )
-        } else if (appUpdate != null && appUpdate.sourceKind != GitHubSourceKind.UNCONFIGURED) {
-          if (appUpdate.releaseNotes.isNotBlank()) {
-            Text(
-              text = appUpdate.releaseNotes,
-              style = MaterialTheme.typography.bodySmall,
-              color = TextPrimary,
-            )
-          }
-          val sizeMb =
-            if (appUpdate.apkSizeBytes > 0L) {
-              String.format(java.util.Locale.US, " · %.1f MB", appUpdate.apkSizeBytes / (1024f * 1024f))
-            } else {
-              ""
-            }
-          if (!appUpdate.apkAssetName.isNullOrBlank()) {
-            Text(
-              text = "APK: ${appUpdate.apkAssetName}$sizeMb",
-              style = MaterialTheme.typography.labelSmall,
-              color = skin.accent,
-            )
-          }
-        } else {
-          Text(
-            text =
-              if (isEn) {
-                "Enter your GitHub repo (e.g. username/coupang-music-player) or full GitHub URL below. Every time you publish a new GitHub Release tag (e.g. v1.1.0) with an .apk asset, the app detects it automatically."
-              } else {
-                "아래에 GitHub 저장소(예: 아이디/저장소명 또는 https://github.com/아이디/저장소명)를 입력하세요. GitHub Releases에 새 버전 태그(예: v1.0.1)와 .apk 파일을 올릴 때마다 앱이 자동으로 감지해 바로 업데이트할 수 있습니다."
-              },
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-          )
-        }
-
-        OutlinedTextField(
-          value = feedUrl,
-          onValueChange = { feedUrl = it },
-          label = {
-            Text(
-              if (isEn) "GitHub Repo (owner/repo) or Release / JSON URL"
-              else "GitHub 저장소 (owner/repo) 또는 URL",
-            )
-          },
-          placeholder = { Text("owner/repo  또는  https://github.com/owner/repo") },
-          singleLine = true,
-          shape = SquircleShapeMedium,
-          modifier = Modifier.fillMaxWidth().testTag("ota_github_url_input"),
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          OutlinedButton(
-            onClick = {
-              onSaveFeedUrl(feedUrl)
-              onCheckUpdates(feedUrl)
-            },
-            enabled = !state.isCheckingOta,
-            modifier = Modifier.weight(1f).testTag("ota_check_button"),
-          ) {
-            if (state.isCheckingOta) {
-              CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-            } else {
-              Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(6.dp))
-              Text(if (isEn) "Save & Check" else "저장 후 확인")
-            }
-          }
-          if (!apkTargetUrl.isNullOrBlank() && appUpdate?.sourceKind != GitHubSourceKind.UNCONFIGURED) {
-            Button(
-              onClick = { onDownloadApkUpdate(apkTargetUrl) },
-              colors = ButtonDefaults.buttonColors(containerColor = skin.accent),
-              modifier = Modifier.weight(1f).testTag("ota_download_apk_button"),
-            ) {
-              Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(6.dp))
-              Text(
-                text =
-                  if (appUpdate?.hasAppUpdate == true) {
-                    if (isEn) "Update APK" else "APK 업데이트"
-                  } else {
-                    if (isEn) "Open APK" else "APK 받기"
-                  },
-                color = Color.White,
-              )
-            }
-          }
-        }
-      }
-
-      // Obsidian Preset & Skin Bundle Status Card
+    Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
       Column(
         modifier =
           Modifier
@@ -296,90 +141,101 @@ fun OtaUpdateScreen(
             .background(Color.White.copy(alpha = 0.08f))
             .border(0.8.dp, Color.White.copy(alpha = 0.16f), SquircleShapeLarge)
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Icon(
-            imageVector = if (ota?.hasBundleUpdate == true) Icons.Rounded.CloudDownload else Icons.Rounded.CheckCircle,
+            imageVector = if (hasNew) Icons.Rounded.CloudDownload else Icons.Rounded.CheckCircle,
             contentDescription = null,
-            tint = if (ota?.hasBundleUpdate == true) EqCrimson else Color(0xFF4ADE80),
+            tint = if (hasNew) EqCrimson else Color(0xFF4ADE80),
           )
           Text(
             text =
-              if (ota?.hasBundleUpdate == true) {
-                if (isEn) "New Preset & Skin Bundle Ready!" else "새로운 스킨·EQ 번들 업데이트 가능"
-              } else {
-                if (isEn) "Skin & EQ Bundle Up to Date" else "스킨·EQ 번들 최신 적용됨"
+              when {
+                !checked -> "업데이트를 확인하는 중…"
+                hasNew -> "새 버전 v${latest?.version} 이 있습니다"
+                latest != null -> "최신 버전입니다"
+                else -> "확인하지 못했습니다"
               },
             style = MaterialTheme.typography.titleMedium,
             color = TextPrimary,
           )
         }
-        Text(
-          text = "Installed Bundle: ${state.settings.installedBundleVersion}",
-          style = MaterialTheme.typography.labelMedium,
-          color = TextSecondary,
-        )
-        Text(
-          text = "Rust Core: ${state.rustEngineBanner} (Verified: ${ota?.rustVerified ?: true})",
-          style = MaterialTheme.typography.labelSmall,
-          color = skin.accent,
-        )
-        if (ota != null) {
+        Text("현재 버전 v$current", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+        if (hasNew) {
+          latest?.notes?.takeIf { it.isNotBlank() }?.let {
+            Text(it.take(300), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+          }
+        }
+
+        // 진행률: 확인 중에는 흐르는 막대, 내려받는 중에는 퍼센트
+        if (progress != null) {
+          androidx.compose.material3.LinearProgressIndicator(
+            progress = { progress ?: 0f },
+            color = skin.accent,
+            modifier = Modifier.fillMaxWidth(),
+          )
           Text(
-            text = ota.availableBundle.releaseNotes,
+            if (installing) "설치 창을 확인해 주세요" else "내려받는 중 ${((progress ?: 0f) * 100).toInt()}%",
             style = MaterialTheme.typography.bodyMedium,
             color = TextPrimary,
           )
+        } else if (checking || state.isCheckingOta) {
+          androidx.compose.material3.LinearProgressIndicator(color = skin.accent, modifier = Modifier.fillMaxWidth())
+          Text("확인하는 중…", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        }
+        if (error.isNotEmpty()) Text(error, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFFCA5A5))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          OutlinedButton(
+            onClick = { check() },
+            enabled = !busy,
+            modifier = Modifier.weight(1f).testTag("ota_check_button"),
+          ) {
+            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("업데이트 확인")
+          }
+          if (hasNew) {
+            Button(
+              onClick = {
+                val rel = latest ?: return@Button
+                error = ""
+                progress = 0f
+                scope.launch {
+                  runCatching {
+                    val f = com.example.update.AppUpdater.download(ctx, rel) { progress = it }
+                    installing = true
+                    com.example.update.AppUpdater.install(ctx, f)
+                  }.onFailure { error = it.message ?: it.javaClass.simpleName; progress = null; installing = false }
+                }
+              },
+              enabled = !busy,
+              colors = ButtonDefaults.buttonColors(containerColor = EqCrimson),
+              modifier = Modifier.weight(1f).testTag("app_update_install_button"),
+            ) { Text("업데이트 설치", color = Color.White) }
+          }
+        }
+      }
+
+      if (ota?.hasUpdate == true) {
+        Column(
+          modifier = Modifier.fillMaxWidth().clip(SquircleShapeLarge).background(Color.White.copy(alpha = 0.06f)).padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text("새 테마·EQ 프리셋이 있습니다", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
           Text(
-            text = "Themes +${ota.availableBundle.themes.size}  ·  EQ Presets +${ota.availableBundle.eqPresets.size}  (${ota.sourceLabel})",
-            style = MaterialTheme.typography.labelSmall,
+            "테마 +${ota.availableBundle.themes.size} · EQ 프리셋 +${ota.availableBundle.eqPresets.size}",
+            style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
           )
+          Button(
+            onClick = onInstallBundle,
+            enabled = !state.isCheckingOta,
+            colors = ButtonDefaults.buttonColors(containerColor = EqCrimson),
+            modifier = Modifier.fillMaxWidth().testTag("ota_install_button"),
+          ) { Text("테마·EQ 설치", color = Color.White) }
         }
-        Button(
-          onClick = onInstallBundle,
-          enabled = !state.isCheckingOta && ota != null,
-          colors = ButtonDefaults.buttonColors(containerColor = EqCrimson),
-          modifier = Modifier.fillMaxWidth().testTag("ota_install_button"),
-        ) {
-          Text(
-            text =
-              if (ota?.hasBundleUpdate == true) {
-                if (isEn) "Install Theme & EQ Bundle" else "테마·EQ 번들 업데이트 설치"
-              } else {
-                if (isEn) "Re-apply Theme & EQ Bundle" else "테마·EQ 번들 다시 적용"
-              },
-            color = Color.White,
-          )
-        }
-      }
-
-      // Obsidian manifest.json & versions.json preview
-      Text("manifest.json (Obsidian Format)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-      Box(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .clip(SquircleShapeMedium)
-            .background(Color(0xFF13161E))
-            .border(0.8.dp, Color.White.copy(alpha = 0.1f), SquircleShapeMedium)
-            .padding(12.dp),
-      ) {
-        Text(manifestRaw, style = MaterialTheme.typography.labelSmall, color = Color(0xFFA5F3FC))
-      }
-
-      Text("versions.json", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-      Box(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .clip(SquircleShapeMedium)
-            .background(Color(0xFF13161E))
-            .border(0.8.dp, Color.White.copy(alpha = 0.1f), SquircleShapeMedium)
-            .padding(12.dp),
-      ) {
-        Text(versionsRaw, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFDE68A))
       }
     }
   }
@@ -482,95 +338,6 @@ fun MusicRecapScreen(
 
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoPlayerScreen(
-  state: MacAmpUiState,
-  onBack: () -> Unit,
-  onGoHome: () -> Unit,
-  onPickVideo: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val context = LocalContext.current
-  val isEn = state.settings.language == LanguageMode.EN
-  var selectedUri by remember(state.videos) { mutableStateOf(state.videos.firstOrNull()?.uriString) }
-
-  val exoPlayer = remember { ExoPlayer.Builder(context).build() }
-  DisposableEffect(selectedUri) {
-    selectedUri?.let { uri ->
-      exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(uri)))
-      exoPlayer.prepare()
-      exoPlayer.playWhenReady = true
-    }
-    onDispose { exoPlayer.stop() }
-  }
-  DisposableEffect(Unit) {
-    onDispose { exoPlayer.release() }
-  }
-
-  Column(modifier = modifier.fillMaxSize().navigationBarsPadding()) {
-    SubScreenTopBar(
-      title = if (isEn) "Video Player" else "비디오 플레이어",
-      onBack = onBack,
-      onGoHome = onGoHome,
-      trailingContent = {
-        TextButton(onClick = onPickVideo) {
-          Text(if (isEn) "Pick Video" else "비디오 선택")
-        }
-      },
-    )
-
-    if (selectedUri != null) {
-      AndroidView(
-        factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer } },
-        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black),
-      )
-    } else {
-      Box(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 9f)
-            .padding(16.dp)
-            .clip(SquircleShapeLarge)
-            .background(Color.White.copy(alpha = 0.06f))
-            .clickable(onClick = onPickVideo),
-        contentAlignment = Alignment.Center,
-      ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Icon(Icons.Rounded.VideoLibrary, contentDescription = null, tint = LocalMacAmpSkin.current.accent, modifier = Modifier.size(40.dp))
-          Text(
-            text = if (isEn) "Tap to pick a local MV with Photo Picker" else "탭하여 기기 내 뮤직비디오 선택 (무권한 Photo Picker)",
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
-          )
-        }
-      }
-    }
-
-    LazyColumn(
-      contentPadding = PaddingValues(16.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      items(state.videos, key = { it.id }) { vid ->
-        Row(
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .clip(SquircleShapeMedium)
-              .background(Color.White.copy(alpha = 0.07f))
-              .clickable { selectedUri = vid.uriString }
-              .padding(12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Icon(Icons.Rounded.PlayCircle, contentDescription = null, tint = LocalMacAmpSkin.current.accent)
-          Spacer(Modifier.width(12.dp))
-          Text(vid.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-        }
-      }
-    }
-  }
-}
-
-@Composable
 fun SleepTimerDialog(
   activeRemainingSec: Int?,
   onDismiss: () -> Unit,
@@ -668,6 +435,7 @@ fun BackupRestoreDialog(
   onDismiss: () -> Unit,
   onExportJson: () -> Unit,
   onImportJson: () -> Unit,
+  onShareJson: () -> Unit = {},
 ) {
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -675,9 +443,12 @@ fun BackupRestoreDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("마지막 백업: $lastBackup", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-        Text("즐겨찾기, 재생 횟수, 스킨 테마 및 10밴드 EQ 설정을 JSON 파일로 저장하거나 복원합니다.")
-        Button(onClick = { onExportJson(); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
-          Text("JSON 파일로 백업 내보내기")
+        Text("즐겨찾기, 재생목록(애청곡 등 순서 포함), 재생 횟수, 스킨·직접 만든 테마, 10밴드 EQ 설정을 JSON 파일로 저장하거나 복원합니다.")
+        Button(onClick = { onShareJson(); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
+          Text("이메일·PC로 백업 보내기")
+        }
+        OutlinedButton(onClick = { onExportJson(); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
+          Text("휴대폰에 백업 파일 저장")
         }
         OutlinedButton(onClick = { onImportJson(); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
           Text("백업 JSON 파일에서 복원")

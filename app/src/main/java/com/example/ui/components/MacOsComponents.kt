@@ -135,9 +135,9 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import com.example.lyrics.LrcParser
@@ -183,6 +183,17 @@ fun MacOsAmbientBackdrop(
           ),
         ),
   ) {
+    // 내 사진 테마: 사진을 화면 가득 깔고 흐림·어두운 막을 씌운다(글자가 읽히게)
+    val photo = skin.photoPath
+    if (photo != null) {
+      coil.compose.AsyncImage(
+        model = java.io.File(photo),
+        contentDescription = null,
+        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+        modifier = Modifier.fillMaxSize().then(blurMod),
+      )
+      Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.62f)))))
+    } else
     // Atmospheric glassmorphic ambient orbs modulated by active palette & blur intensity
     Canvas(modifier = Modifier.fillMaxSize().then(blurMod)) {
       val topOrbCenter = Offset(x = size.width * 0.18f, y = size.height * 0.14f)
@@ -213,41 +224,12 @@ fun MacOsAmbientBackdrop(
         radius = size.maxDimension * 0.50f,
         center = bottomOrbCenter,
       )
-      if (skin.accent == CoupangRed) {
-        val midOrbCenter = Offset(x = size.width * 0.88f, y = size.height * 0.22f)
-        drawCircle(
-          brush =
-            Brush.radialGradient(
-              colors = listOf(
-                CoupangBlue.copy(alpha = (skin.backdropGlowAlpha * 0.38f).coerceAtMost(0.18f)),
-                Color.Transparent,
-              ),
-              center = midOrbCenter,
-              radius = size.maxDimension * 0.34f,
-            ),
-          radius = size.maxDimension * 0.34f,
-          center = midOrbCenter,
-        )
-        val warmOrbCenter = Offset(x = size.width * 0.20f, y = size.height * 0.76f)
-        drawCircle(
-          brush =
-            Brush.radialGradient(
-              colors = listOf(
-                CoupangYellow.copy(alpha = (skin.backdropGlowAlpha * 0.30f).coerceAtMost(0.14f)),
-                Color.Transparent,
-              ),
-              center = warmOrbCenter,
-              radius = size.maxDimension * 0.32f,
-            ),
-          radius = size.maxDimension * 0.32f,
-          center = warmOrbCenter,
-        )
-      }
     }
     content()
   }
 }
 
+/** 만든 사람 표시: 쿠팡 로고 색(cou·p·a·n·g) 순서대로 칠한다. */
 @Composable
 fun CoupangProducedByText(
   modifier: Modifier = Modifier,
@@ -255,7 +237,6 @@ fun CoupangProducedByText(
   letterSpacing: TextUnit = 0.5.sp,
   textAlign: TextAlign = TextAlign.Start,
 ) {
-  // Mirrors the 5 Coupang logo color blocks left-to-right: cou(Brown) p(Red) a(Yellow) n(Green) g(Blue)
   val annotated =
     buildAnnotatedString {
       withStyle(SpanStyle(color = CoupangBrownLight, fontWeight = FontWeight.Bold)) { append("Produced ") }
@@ -264,27 +245,17 @@ fun CoupangProducedByText(
       withStyle(SpanStyle(color = CoupangGreen, fontWeight = FontWeight.ExtraBold)) { append("기") }
       withStyle(SpanStyle(color = CoupangBlue, fontWeight = FontWeight.ExtraBold)) { append("범") }
     }
-  Text(
-    text = annotated,
-    fontSize = fontSize,
-    letterSpacing = letterSpacing,
-    textAlign = textAlign,
-    maxLines = 1,
-    overflow = TextOverflow.Ellipsis,
-    modifier = modifier,
-  )
+  Text(text = annotated, fontSize = fontSize, letterSpacing = letterSpacing, textAlign = textAlign, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
 }
 
 @Composable
 fun MacTrafficLights(modifier: Modifier = Modifier) {
   Row(
     modifier = modifier,
-    horizontalArrangement = Arrangement.spacedBy(4.dp),
+    horizontalArrangement = Arrangement.spacedBy(5.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    CoupangLogoColors.forEach { dotColor ->
-      Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
-    }
+    CoupangLogoColors.forEach { dotColor -> Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor)) }
   }
 }
 
@@ -335,24 +306,23 @@ fun MacOsTopBar(
   isEn: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
+  // 제목 글자마다 쿠팡 로고 색(갈·빨·노·초·파)을 차례로 칠한다
   val brandTitleStyled =
     buildAnnotatedString {
-      if (isEn) {
-        withStyle(SpanStyle(color = CoupangBrownLight)) { append("Cou") }
-        withStyle(SpanStyle(color = CoupangRed)) { append("p") }
-        withStyle(SpanStyle(color = CoupangYellow)) { append("a") }
-        withStyle(SpanStyle(color = CoupangGreen)) { append("n") }
-        withStyle(SpanStyle(color = CoupangBlue)) { append("g ") }
-        withStyle(SpanStyle(color = TextPrimary)) { append("Music Player") }
-      } else {
-        withStyle(SpanStyle(color = CoupangRed)) { append("쿠") }
-        withStyle(SpanStyle(color = CoupangYellow)) { append("팡 ") }
-        withStyle(SpanStyle(color = TextPrimary)) { append("뮤직 플레이어") }
+      val title = if (isEn) "Coupang Music Player" else "쿠팡 뮤직 플레이어"
+      var n = 0
+      title.forEach { ch ->
+        if (ch == ' ') append(ch)
+        else {
+          withStyle(SpanStyle(color = CoupangLogoColors[n % CoupangLogoColors.size])) { append(ch) }
+          n++
+        }
       }
     }
 
   BoxWithConstraints(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
     val showExpandedUtilityIcons = maxWidth >= 520.dp
+    Column(modifier = Modifier.fillMaxWidth()) {
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
@@ -374,9 +344,9 @@ fun MacOsTopBar(
           contentScale = ContentScale.Crop,
           modifier =
             Modifier
-              .size(36.dp)
+              .size(34.dp)
               .clip(RoundedCornerShape(10.dp))
-              .border(1.4.dp, Brush.sweepGradient(CoupangLogoColors), RoundedCornerShape(10.dp)),
+              .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
         )
         Column(modifier = Modifier.weight(1f)) {
           Row(
@@ -393,11 +363,6 @@ fun MacOsTopBar(
             )
             MacTrafficLights()
           }
-          CoupangProducedByText(
-            fontSize = 11.sp,
-            letterSpacing = 0.5.sp,
-            modifier = Modifier.testTag("top_produced_by_credit"),
-          )
         }
       }
 
@@ -435,6 +400,16 @@ fun MacOsTopBar(
           Icon(Icons.Rounded.Settings, contentDescription = if (isEn) "Settings" else "설정", tint = TextPrimary)
         }
       }
+    }
+    // 만든 사람 표시: 가운데, 글씨 11sp × 1.3 × 1.2 = 17.2sp
+    Box(modifier = Modifier.fillMaxWidth().padding(top = 2.dp), contentAlignment = Alignment.Center) {
+      CoupangProducedByText(
+        fontSize = 17.2.sp, // 11sp × 1.3 × 1.2
+        letterSpacing = 0.6.sp,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.testTag("top_produced_by_credit"),
+      )
+    }
     }
   }
 }
@@ -751,17 +726,16 @@ fun PersistentPlayerBottomSheetContent(
                       horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                       if (playback.isPlaying) MiniSpectrumBars(color = skin.accent)
-                      if (track != null) {
-                        Text(
-                          text = "${track.artist} · ${track.album}",
-                          style = MaterialTheme.typography.bodyLarge,
-                          color = TextSecondary,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                        )
-                      } else {
-                        CoupangProducedByText(fontSize = 13.sp, letterSpacing = 0.6.sp)
-                      }
+                      Text(
+                        text =
+                          if (track != null) "${track.artist} · ${track.album}"
+                          else if (isEn) "Coupang Music Player · Studio"
+                          else "쿠팡 뮤직 플레이어 · 스튜디오",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
                     }
                   }
                   if (track != null) {

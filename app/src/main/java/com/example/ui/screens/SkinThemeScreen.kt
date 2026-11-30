@@ -1,5 +1,16 @@
 package com.example.ui.screens
 
+import kotlinx.coroutines.launch
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
+import com.example.data.CUSTOM_THEME_PREFIX
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -75,6 +86,8 @@ fun SkinThemeScreen(
   onGoHome: () -> Unit,
   onSelectSkin: (String) -> Unit,
   onSelectBlurIntensity: (GlassBlurIntensity) -> Unit,
+  onSaveCustomTheme: (SkinThemeModel) -> Unit = {},
+  onDeleteCustomTheme: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val isEn = state.settings.language == LanguageMode.EN
@@ -170,7 +183,7 @@ fun SkinThemeScreen(
             Spacer(Modifier.height(8.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              val pills = if (isEn) listOf("For You", "Songs", "Queue") else listOf("나를 위한", "노래", "대기열")
+              val pills = if (isEn) listOf("Home", "Songs", "Queue") else listOf("홈", "노래", "대기열")
               pills.forEachIndexed { idx, p ->
                 Box(
                   modifier =
@@ -416,24 +429,329 @@ fun SkinThemeScreen(
         }
       }
 
-      LazyVerticalGrid(
-        columns = GridCells.Fixed(5),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        userScrollEnabled = false,
-        modifier = Modifier.height(176.dp),
+      // 팔레트: 높이 고정 그리드를 쓰지 않고 줄 단위로 펼친다(화면 전체가 스크롤되므로 몇 개든 잘리지 않음)
+      var editing by remember { mutableStateOf<SkinThemeModel?>(null) }
+      var creating by remember { mutableStateOf(false) }
+      val cards = state.skins + listOf<SkinThemeModel?>(null) // 마지막 칸 = 새 테마 만들기
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        items(state.skins, key = { it.id }) { skin ->
-          SkinSwatchItem(
-            skin = skin,
-            selected = skin.id == activeSkin.id,
-            onClick = { onSelectSkin(skin.id) },
-          )
+        cards.chunked(3).forEach { rowItems ->
+          Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            rowItems.forEach { skin ->
+              Box(Modifier.weight(1f)) {
+                if (skin == null) {
+                  NewThemeCard(isEn = isEn, onClick = { creating = true })
+                } else {
+                  SkinCard(
+                    skin = skin,
+                    selected = skin.id == activeSkin.id,
+                    isEn = isEn,
+                    onClick = { onSelectSkin(skin.id) },
+                    onEdit = if (skin.id.startsWith(CUSTOM_THEME_PREFIX)) ({ editing = skin }) else null,
+                  )
+                }
+              }
+            }
+            repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+          }
+        }
+      }
+      if (creating || editing != null) {
+        CustomThemeEditorDialog(
+          initial = editing ?: activeSkin,
+          isNew = editing == null,
+          isEn = isEn,
+          onDismiss = {
+            creating = false
+            editing = null
+          },
+          onSave = {
+            onSaveCustomTheme(it)
+            creating = false
+            editing = null
+          },
+          onDelete = editing?.let { e -> { onDeleteCustomTheme(e.id); editing = null } },
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun SkinCard(
+  skin: SkinThemeModel,
+  selected: Boolean,
+  isEn: Boolean,
+  onClick: () -> Unit,
+  onEdit: (() -> Unit)?,
+) {
+  val shape = RoundedCornerShape(16.dp)
+  Column(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .clip(shape)
+        .background(Color.White.copy(alpha = 0.06f))
+        .border(if (selected) 2.dp else 0.8.dp, if (selected) Color.White else Color.White.copy(alpha = 0.16f), shape)
+        .clickable(onClick = onClick)
+        .padding(8.dp)
+        .testTag("skin_swatch_${skin.id}"),
+  ) {
+    Box(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .height(56.dp)
+          .clip(RoundedCornerShape(12.dp))
+          .background(Brush.linearGradient(listOf(parseHexColor(skin.swatchStartHex), parseHexColor(skin.swatchEndHex)))),
+    ) {
+      Box(
+        Modifier
+          .align(Alignment.BottomEnd)
+          .padding(6.dp)
+          .size(16.dp)
+          .clip(CircleShape)
+          .background(parseHexColor(skin.accentHex)),
+      )
+      if (selected) {
+        Icon(
+          Icons.Rounded.Check,
+          contentDescription = if (isEn) "Selected" else "사용 중",
+          tint = Color.White,
+          modifier = Modifier.align(Alignment.TopStart).padding(4.dp).size(18.dp),
+        )
+      }
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text(
+        text = if (isEn) skin.nameEn else skin.nameKo,
+        style = MaterialTheme.typography.labelMedium,
+        color = Color.White,
+        maxLines = 2,
+        modifier = Modifier.weight(1f),
+      )
+      if (onEdit != null) {
+        Box(
+          modifier = Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onEdit),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(Icons.Rounded.Edit, contentDescription = if (isEn) "Edit theme" else "테마 고치기", tint = Color.White, modifier = Modifier.size(16.dp))
         }
       }
     }
   }
+}
+
+@Composable
+private fun NewThemeCard(isEn: Boolean, onClick: () -> Unit) {
+  val shape = RoundedCornerShape(16.dp)
+  Column(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .clip(shape)
+        .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
+        .clickable(onClick = onClick)
+        .padding(8.dp)
+        .testTag("skin_new_custom"),
+    horizontalAlignment = Alignment.CenterHorizontally,
+  ) {
+    Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.Center) {
+      Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+    }
+    Spacer(Modifier.height(6.dp))
+    Text(if (isEn) "New theme" else "나만의 테마 만들기", style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 2)
+  }
+}
+
+private fun Color.toHexRgb(): String = String.format("#%06X", 0xFFFFFF and toArgb())
+
+private fun hsvOf(c: Color): FloatArray = FloatArray(3).also { android.graphics.Color.colorToHSV(c.toArgb(), it) }
+
+private val QUICK_COLORS =
+  listOf(
+    "#000000", "#1C1C1E", "#3A3A3C", "#8E8E93", "#E5E5EA", "#FFFFFF",
+    "#FF3B30", "#FF9500", "#FFCC00", "#34C759", "#00C7BE", "#30B0C7",
+    "#007AFF", "#5856D6", "#AF52DE", "#FF2D55", "#A2845E", "#0B3B33",
+  )
+
+/** 직접 만드는 테마: 위쪽·아래쪽 배경과 강조색을 고른다(빠른 색 + 색상·채도·밝기). */
+@Composable
+private fun CustomThemeEditorDialog(
+  initial: SkinThemeModel,
+  isNew: Boolean,
+  isEn: Boolean,
+  onDismiss: () -> Unit,
+  onSave: (SkinThemeModel) -> Unit,
+  onDelete: (() -> Unit)?,
+) {
+  var name by remember { mutableStateOf(if (isNew) (if (isEn) "My Theme" else "나만의 테마") else initial.nameKo) }
+  val colors = remember { mutableStateListOf(parseHexColor(initial.topGradientHex), parseHexColor(initial.bottomGradientHex), parseHexColor(initial.accentHex)) }
+  var target by remember { mutableStateOf(0) }
+  var photoPath by remember { mutableStateOf(initial.photoPath?.takeIf { initial.id.startsWith(CUSTOM_THEME_PREFIX) }) }
+  var photoBusy by remember { mutableStateOf(false) }
+  val ctx = androidx.compose.ui.platform.LocalContext.current
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
+  // 내 사진으로 테마: 사진을 앱 안에 줄여 복사하고, 사진에서 색을 뽑아(Rust) 배경·강조색을 채운다
+  val pickPhoto =
+    androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+      if (uri == null) return@rememberLauncherForActivityResult
+      photoBusy = true
+      scope.launch {
+        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { importThemePhoto(ctx, uri) }
+        photoBusy = false
+        res?.let { (path, pal) ->
+          photoPath = path
+          if (pal.size >= 2) {
+            val dom = Color(pal[0])
+            colors[0] = lerp(Color.Black, dom, 0.55f)
+            colors[1] = lerp(Color.Black, dom, 0.18f)
+            val v = hsvOf(Color(pal[1]))
+            colors[2] = Color.hsv(v[0], v[1].coerceAtLeast(0.45f), v[2].coerceAtLeast(0.8f))
+          }
+        }
+      }
+    }
+  val labels = if (isEn) listOf("Top", "Bottom", "Accent") else listOf("위쪽 배경", "아래쪽 배경", "강조색")
+  val hsv = hsvOf(colors[target])
+  androidx.compose.material3.AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(if (isNew) (if (isEn) "New Theme" else "나만의 테마 만들기") else (if (isEn) "Edit Theme" else "테마 고치기")) },
+    text = {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        androidx.compose.material3.OutlinedTextField(
+          value = name,
+          onValueChange = { name = it.take(24) },
+          label = { Text(if (isEn) "Name" else "이름") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+          androidx.compose.material3.OutlinedButton(
+            onClick = { pickPhoto.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            enabled = !photoBusy,
+            modifier = Modifier.weight(1f),
+          ) { Text(if (photoBusy) (if (isEn) "Reading…" else "사진 읽는 중…") else (if (isEn) "Use my photo" else "내 사진으로 만들기"), maxLines = 1) }
+          if (photoPath != null) {
+            androidx.compose.material3.TextButton(onClick = { photoPath = null }) { Text(if (isEn) "Remove photo" else "사진 빼기") }
+          }
+        }
+        // 미리보기
+        Box(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .height(if (photoPath != null) 150.dp else 90.dp)
+              .clip(RoundedCornerShape(16.dp))
+              .background(Brush.verticalGradient(listOf(colors[0], colors[1]))),
+          contentAlignment = Alignment.Center,
+        ) {
+          photoPath?.let { p ->
+            coil.compose.AsyncImage(
+              model = java.io.File(p),
+              contentDescription = null,
+              contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+              modifier = Modifier.matchParentSize(),
+            )
+            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.4f)))
+          }
+          Box(Modifier.size(width = 120.dp, height = 34.dp).clip(CircleShape).background(colors[2]), contentAlignment = Alignment.Center) {
+            Text(if (isEn) "Accent" else "강조색", color = Color.White, style = MaterialTheme.typography.labelLarge)
+          }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          labels.forEachIndexed { i, l ->
+            val on = i == target
+            Row(
+              modifier =
+                Modifier
+                  .weight(1f)
+                  .heightIn(min = 44.dp)
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(if (on) Color.White else Color.White.copy(alpha = 0.08f))
+                  .clickable { target = i }
+                  .padding(horizontal = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.Center,
+            ) {
+              Box(Modifier.size(12.dp).clip(CircleShape).background(colors[i]).border(0.8.dp, Color.Gray, CircleShape))
+              Spacer(Modifier.width(4.dp))
+              Text(l, color = if (on) Color.Black else Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+          }
+        }
+        QUICK_COLORS.chunked(6).forEach { row ->
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            row.forEach { hex ->
+              val c = parseHexColor(hex)
+              Box(
+                modifier =
+                  Modifier
+                    .weight(1f)
+                    .aspectRatio(1f)
+                    .clip(CircleShape)
+                    .background(c)
+                    .border(if (c.toHexRgb() == colors[target].toHexRgb()) 2.dp else 0.8.dp, Color.White.copy(alpha = 0.6f), CircleShape)
+                    .clickable { colors[target] = c },
+              )
+            }
+          }
+        }
+        listOf(
+          Triple(if (isEn) "Hue" else "색상", 0, 360f),
+          Triple(if (isEn) "Saturation" else "채도", 1, 1f),
+          Triple(if (isEn) "Brightness" else "밝기", 2, 1f),
+        ).forEach { (label, idx, max) ->
+          Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+          androidx.compose.material3.Slider(
+            value = hsv[idx],
+            onValueChange = { v ->
+              val h = hsvOf(colors[target])
+              h[idx] = v
+              colors[target] = Color.hsv(h[0].coerceIn(0f, 360f), h[1].coerceIn(0f, 1f), h[2].coerceIn(0f, 1f))
+            },
+            valueRange = 0f..max,
+          )
+        }
+        if (onDelete != null) {
+          androidx.compose.material3.TextButton(onClick = onDelete) {
+            Text(if (isEn) "Delete this theme" else "이 테마 지우기", color = Color(0xFFFF6B6B))
+          }
+        }
+      }
+    },
+    confirmButton = {
+      androidx.compose.material3.TextButton(
+        enabled = name.isNotBlank(),
+        onClick = {
+          val top = colors[0]
+          val bottom = colors[1]
+          val accent = colors[2]
+          val mid = Color((top.red + accent.red) / 2f, (top.green + accent.green) / 2f, (top.blue + accent.blue) / 2f)
+          onSave(
+            SkinThemeModel(
+              id = if (isNew || !initial.id.startsWith(CUSTOM_THEME_PREFIX)) CUSTOM_THEME_PREFIX + System.currentTimeMillis() else initial.id,
+              nameKo = name.trim(),
+              nameEn = name.trim(),
+              topGradientHex = top.toHexRgb(),
+              bottomGradientHex = bottom.toHexRgb(),
+              swatchStartHex = mid.toHexRgb(),
+              swatchEndHex = top.toHexRgb(),
+              accentHex = accent.toHexRgb(),
+              photoPath = photoPath,
+            ),
+          )
+        },
+      ) { Text(if (isEn) "Save" else "저장") }
+    },
+    dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text(if (isEn) "Cancel" else "취소") } },
+  )
 }
 
 @Composable
@@ -478,3 +796,28 @@ private fun SkinSwatchItem(
     }
   }
 }
+/** 고른 사진을 앱 안(files/theme-photos)에 긴 변 1280px JPEG 로 줄여 복사하고 색을 뽑는다. */
+private fun importThemePhoto(ctx: android.content.Context, uri: android.net.Uri): Pair<String, IntArray>? =
+  runCatching {
+    val cr = ctx.contentResolver
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    cr.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1280) sample *= 2
+    val bmp =
+      cr.openInputStream(uri)?.use {
+        android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+      } ?: return@runCatching null
+    val dir = java.io.File(ctx.filesDir, "theme-photos").apply { mkdirs() }
+    val out = java.io.File(dir, "photo_${System.currentTimeMillis()}.jpg")
+    val tmp = java.io.File(dir, out.name + ".tmp")
+    tmp.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+    tmp.renameTo(out)
+    // 색 뽑기는 작은 그림으로 충분(64x64)
+    val small = android.graphics.Bitmap.createScaledBitmap(bmp, 64, 64, true)
+    val px = IntArray(64 * 64)
+    small.getPixels(px, 0, 64, 0, 0, 64, 64)
+    if (small !== bmp) small.recycle()
+    bmp.recycle()
+    out.absolutePath to com.example.rust.RustAudioBridge.extractPalette(px)
+  }.getOrNull()
