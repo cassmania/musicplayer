@@ -9,11 +9,17 @@ val GlassBorder = Color(0x24FFFFFF)
 val GlassHighlight = Color(0x18FFFFFF)
 val TextPrimary = Color(0xFFF8FAFC)
 val TextSecondary = Color(0xFF94A3B8)
-val EqCrimson = Color(0xFFE52521)
-val AppleBlue = Color(0xFF0A84FF)
-val TrafficRed = Color(0xFFFF5F57)
-val TrafficYellow = Color(0xFFFEBC2E)
-val TrafficGreen = Color(0xFF28C840)
+val CoupangBrown = Color(0xFF915028)
+val CoupangRed = Color(0xFFF4542C)
+val CoupangYellow = Color(0xFFFCC000)
+val CoupangGreen = Color(0xFF88CC2C)
+val CoupangBlue = Color(0xFF30B4DC)
+val CoupangLogoColors = listOf(CoupangBrown, CoupangRed, CoupangYellow, CoupangGreen, CoupangBlue)
+val EqCrimson = CoupangRed
+val AppleBlue = CoupangRed
+val TrafficRed = CoupangRed
+val TrafficYellow = CoupangYellow
+val TrafficGreen = CoupangGreen
 
 fun parseHexColor(hex: String, fallback: Color = AppleBlue): Color {
   return runCatching {

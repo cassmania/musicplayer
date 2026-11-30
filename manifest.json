@@ -1,10 +1,10 @@
 {
-  "id": "hera-music-player",
-  "name": "Hera Music Player",
+  "id": "coupang-music-player",
+  "name": "Coupang Music Player",
   "version": "1.2.0",
   "minAppVersion": "1.0.0",
   "bundleVersion": "2026.11.2",
-  "description": "Hera Music Player — squircle mobile audio player with Rust DSP core and Obsidian-style OTA theme & EQ preset bundles.",
+  "description": "Coupang Music Player — squircle mobile audio player with Rust DSP core and Obsidian-style OTA theme & EQ preset bundles.",
   "author": "Hera Audio Lab",
   "isDesktopOnly": false,
   "rustCore": {

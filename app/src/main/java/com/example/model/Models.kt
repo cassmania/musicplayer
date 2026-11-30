@@ -377,8 +377,8 @@ data class RustCoreMeta(
 
 @Serializable
 data class ObsidianManifest(
-  val id: String = "hera-music-player",
-  val name: String = "Hera Music Player",
+  val id: String = "coupang-music-player",
+  val name: String = "Coupang Music Player",
   val version: String = "1.2.0",
   val minAppVersion: String = "1.0.0",
   val bundleVersion: String = "2026.11.2",
@@ -443,7 +443,7 @@ enum class CrossfadeCurve(
 }
 
 data class PlayerSettings(
-  val activeSkinId: String = "royal_blue",
+  val activeSkinId: String = "coupang",
   val glassBlurIntensity: GlassBlurIntensity = GlassBlurIntensity.FROSTED,
   val eqEnabled: Boolean = true,
   val activeEqPresetId: String = "electronic",
@@ -503,6 +503,7 @@ object BuiltinCatalog {
 
   val defaultSkins: List<SkinThemeModel> =
     listOf(
+      SkinThemeModel("coupang", "쿠팡 컬러", "Coupang Colors", "#3D2312", "#0E0A08", "#F4542C", "#915028", "#F4542C"),
       SkinThemeModel("crimson", "크림슨 스튜디오", "Crimson Studio", "#3A1012", "#0B0C10", "#6B1A1D", "#250A0B", "#E52521"),
       SkinThemeModel("royal_blue", "로열 블루 (macOS)", "Royal Blue", "#0F2F63", "#090D16", "#2563EB", "#0E2D6B", "#3B82F6"),
       SkinThemeModel("violet", "네온 바이올렛", "Neon Violet", "#3B1261", "#0B0A14", "#8B5CF6", "#3B0764", "#A855F7"),

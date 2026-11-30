@@ -268,9 +268,9 @@ fun MacOsTopBar(
   isEn: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
-  val primaryBrandTitle = if (isEn) "Hera Music Player" else "헤라 뮤직 플레이어"
+  val primaryBrandTitle = if (isEn) "Coupang Music Player" else "쿠팡 뮤직 플레이어"
   val secondaryBrandSubtitle =
-    if (isEn) "헤라 뮤직 플레이어 · RUST AUDIO" else "HERA MUSIC PLAYER · RUST AUDIO"
+    if (isEn) "쿠팡 뮤직 플레이어 · RUST AUDIO" else "COUPANG MUSIC PLAYER · RUST AUDIO"
 
   BoxWithConstraints(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
     val showExpandedUtilityIcons = maxWidth >= 520.dp
@@ -291,7 +291,7 @@ fun MacOsTopBar(
       ) {
         Image(
           painter = painterResource(R.drawable.ic_macamp_logo),
-          contentDescription = if (isEn) "Hera Music Player home" else "헤라 뮤직 플레이어 홈으로 이동",
+          contentDescription = if (isEn) "Coupang Music Player home" else "쿠팡 뮤직 플레이어 홈으로 이동",
           contentScale = ContentScale.Crop,
           modifier =
             Modifier
@@ -672,8 +672,8 @@ fun PersistentPlayerBottomSheetContent(
                       Text(
                         text =
                           if (track != null) "${track.artist} · ${track.album}"
-                          else if (isEn) "Hera Music Player · Studio"
-                          else "헤라 뮤직 플레이어 · 스튜디오",
+                          else if (isEn) "Coupang Music Player · Studio"
+                          else "쿠팡 뮤직 플레이어 · 스튜디오",
                         style = MaterialTheme.typography.bodyLarge,
                         color = TextSecondary,
                         maxLines = 1,
@@ -1000,7 +1000,7 @@ private fun ExpandedLyricsPage(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           Text(
-            text = track?.artist ?: if (isEn) "Hera Music Player" else "헤라 뮤직 플레이어",
+            text = track?.artist ?: if (isEn) "Coupang Music Player" else "쿠팡 뮤직 플레이어",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
             maxLines = 1,

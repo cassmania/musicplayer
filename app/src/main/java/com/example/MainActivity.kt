@@ -208,8 +208,8 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
         putExtra(Intent.EXTRA_TEXT, text)
       }
     val chooserTitle =
-      if (state.settings.language == LanguageMode.EN) "Share from Hera Music Player"
-      else "헤라 뮤직 플레이어 공유"
+      if (state.settings.language == LanguageMode.EN) "Share from Coupang Music Player"
+      else "쿠팡 뮤직 플레이어 공유"
     context.startActivity(Intent.createChooser(intent, chooserTitle))
   }
 
@@ -323,8 +323,8 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
               onShareTrack = {
                 state.playback.currentTrack?.let { t ->
                   val brand =
-                    if (state.settings.language == LanguageMode.EN) "Hera Music Player"
-                    else "헤라 뮤직 플레이어"
+                    if (state.settings.language == LanguageMode.EN) "Coupang Music Player"
+                    else "쿠팡 뮤직 플레이어"
                   shareTextOrTrack("🎵 ${t.title} - ${t.artist} ($brand)")
                 }
               },
@@ -397,8 +397,8 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onAddToQueue = vm::addToQueue,
                   onShareTrack = { t ->
                     val brand =
-                      if (state.settings.language == LanguageMode.EN) "Hera Music Player"
-                      else "헤라 뮤직 플레이어"
+                      if (state.settings.language == LanguageMode.EN) "Coupang Music Player"
+                      else "쿠팡 뮤직 플레이어"
                     shareTextOrTrack("🎵 ${t.title} - ${t.artist} ($brand)")
                   },
                   onToggleMultiSelect = vm::toggleMultiSelectMode,
@@ -505,8 +505,8 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onShareTrack = {
                     state.playback.currentTrack?.let { t ->
                       val brand =
-                        if (state.settings.language == LanguageMode.EN) "Hera Music Player"
-                        else "헤라 뮤직 플레이어"
+                        if (state.settings.language == LanguageMode.EN) "Coupang Music Player"
+                        else "쿠팡 뮤직 플레이어"
                       shareTextOrTrack("🎵 ${t.title} - ${t.artist} ($brand)")
                     }
                   },
@@ -607,7 +607,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onShareLibrary = {
                     val summary =
                       state.tracks.take(10).joinToString("\n") { "• ${it.title} - ${it.artist}" }
-                    shareTextOrTrack("헤라 뮤직 플레이어 (Hera Music Player) 내 음악 라이브러리 (${state.tracks.size}곡):\n$summary")
+                    shareTextOrTrack("쿠팡 뮤직 플레이어 (Coupang Music Player) 내 음악 라이브러리 (${state.tracks.size}곡):\n$summary")
                   },
                   onOpenBackupRestore = { showBackupDialog = true },
                   onTogglePauseDisconnect = vm::setPauseOnDisconnect,
@@ -622,10 +622,10 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onSendFeedback = {
                     val mailIntent =
                       Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@heramusic.audio")).apply {
-                        putExtra(Intent.EXTRA_SUBJECT, "Hera Music Player Feedback (v1.2.0)")
+                        putExtra(Intent.EXTRA_SUBJECT, "Coupang Music Player Feedback (v1.2.0)")
                       }
                     runCatching { context.startActivity(mailIntent) }
-                      .onFailure { shareTextOrTrack("Hera Music Player Feedback (v1.2.0)") }
+                      .onFailure { shareTextOrTrack("Coupang Music Player Feedback (v1.2.0)") }
                   },
                 )
               }
@@ -737,7 +737,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
     BackupRestoreDialog(
       lastBackup = state.settings.lastBackupTimestamp,
       onDismiss = { showBackupDialog = false },
-      onExportJson = { exportBackupLauncher.launch("hera_music_player_backup.json") },
+      onExportJson = { exportBackupLauncher.launch("coupang_music_player_backup.json") },
       onImportJson = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
     )
   }

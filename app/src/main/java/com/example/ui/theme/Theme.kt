@@ -60,7 +60,7 @@ class MacAmpThemeController(
 val LocalMacAmpSkin =
   staticCompositionLocalOf {
     MacAmpSkinColors(
-      topGradient = Color(0xFF0F2F63),
+      topGradient = Color(0xFF3D2312),
       bottomGradient = Color(0xFF090D16),
       accent = AppleBlue,
     )
@@ -69,7 +69,7 @@ val LocalMacAmpSkin =
 val LocalMacAmpThemeController =
   staticCompositionLocalOf {
     MacAmpThemeController(
-      activeSkin = BuiltinCatalog.defaultSkins[1],
+      activeSkin = BuiltinCatalog.defaultSkins[0],
       availableSkins = BuiltinCatalog.defaultSkins,
       blurIntensity = GlassBlurIntensity.FROSTED,
       onSelectSkin = {},
@@ -79,17 +79,17 @@ val LocalMacAmpThemeController =
 
 @Composable
 fun MacAmpDynamicThemeProvider(
-  activeSkin: SkinThemeModel = BuiltinCatalog.defaultSkins[1],
+  activeSkin: SkinThemeModel = BuiltinCatalog.defaultSkins[0],
   availableSkins: List<SkinThemeModel> = BuiltinCatalog.defaultSkins,
   blurIntensity: GlassBlurIntensity = GlassBlurIntensity.FROSTED,
   onSelectSkin: (String) -> Unit = {},
   onSelectBlurIntensity: (GlassBlurIntensity) -> Unit = {},
   content: @Composable () -> Unit,
 ) {
-  val targetTop = parseHexColor(activeSkin.topGradientHex, Color(0xFF0F2F63))
+  val targetTop = parseHexColor(activeSkin.topGradientHex, Color(0xFF3D2312))
   val targetBottom = parseHexColor(activeSkin.bottomGradientHex, ObsidianVoid)
   val targetAccent = parseHexColor(activeSkin.accentHex, AppleBlue)
-  val targetEqAccent = if (activeSkin.id == "crimson") EqCrimson else targetAccent
+  val targetEqAccent = if (activeSkin.id == "crimson" || activeSkin.id == "coupang") EqCrimson else targetAccent
 
   val animSpecColor = tween<Color>(durationMillis = 360)
   val animSpecFloat = tween<Float>(durationMillis = 320)
@@ -166,7 +166,7 @@ fun MacAmpDynamicThemeProvider(
 
 @Composable
 fun MacAmpTheme(
-  activeSkin: SkinThemeModel = BuiltinCatalog.defaultSkins[1],
+  activeSkin: SkinThemeModel = BuiltinCatalog.defaultSkins[0],
   availableSkins: List<SkinThemeModel> = BuiltinCatalog.defaultSkins,
   blurIntensity: GlassBlurIntensity = GlassBlurIntensity.FROSTED,
   onSelectSkin: (String) -> Unit = {},
