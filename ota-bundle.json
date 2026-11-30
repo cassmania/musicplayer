@@ -1,0 +1,62 @@
+{
+  "bundleVersion": "2026.11.3",
+  "minAppVersion": "1.0.0",
+  "releaseNotes": "Sequoia Sunset / Titanium Frost / Midnight Berry 스쿼클 테마 3종 + Studio Spatial & Lo-Fi Warmth EQ 프리셋 OTA 번들",
+  "themes": [
+    {
+      "id": "ota_sequoia_sunset",
+      "nameKo": "세쿼이아 선셋 (OTA)",
+      "nameEn": "Sequoia Sunset (OTA)",
+      "topGradientHex": "#3B151E",
+      "bottomGradientHex": "#0E0B10",
+      "swatchStartHex": "#FF5E57",
+      "swatchEndHex": "#7A1C33",
+      "accentHex": "#FF5E57",
+      "isOta": true
+    },
+    {
+      "id": "ota_titanium_frost",
+      "nameKo": "티타늄 프로스트 (OTA)",
+      "nameEn": "Titanium Frost (OTA)",
+      "topGradientHex": "#1F2937",
+      "bottomGradientHex": "#090B0F",
+      "swatchStartHex": "#9CA3AF",
+      "swatchEndHex": "#374151",
+      "accentHex": "#38BDF8",
+      "isOta": true
+    },
+    {
+      "id": "ota_midnight_berry",
+      "nameKo": "미드나잇 베리 (OTA)",
+      "nameEn": "Midnight Berry (OTA)",
+      "topGradientHex": "#2C103A",
+      "bottomGradientHex": "#0A0910",
+      "swatchStartHex": "#D946EF",
+      "swatchEndHex": "#581C87",
+      "accentHex": "#E879F9",
+      "isOta": true
+    }
+  ],
+  "eqPresets": [
+    {
+      "id": "ota_spatial_studio",
+      "nameKo": "스페이셜 스튜디오 (OTA)",
+      "nameEn": "Spatial Studio (OTA)",
+      "bands10": [3.5, 3.0, 1.5, 0.5, 0.0, 1.0, 2.5, 4.0, 4.5, 3.5],
+      "bassBoost": 550,
+      "virtualizer": 850,
+      "reverbIndex": 4,
+      "isOta": true
+    },
+    {
+      "id": "ota_lofi_warmth",
+      "nameKo": "로파이 웜스 (OTA)",
+      "nameEn": "Lo-Fi Warmth (OTA)",
+      "bands10": [4.5, 4.0, 3.0, 2.0, 0.5, -1.0, -1.5, -2.0, -1.0, -2.5],
+      "bassBoost": 650,
+      "virtualizer": 450,
+      "reverbIndex": 2,
+      "isOta": true
+    }
+  ]
+}
