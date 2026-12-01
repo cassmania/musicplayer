@@ -168,7 +168,7 @@ private fun SearchField(value: String, onChange: (String) -> Unit, onGo: () -> U
     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
     keyboardActions = KeyboardActions(onSearch = { onGo() }),
     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.10f)).padding(horizontal = 14.dp, vertical = 12.dp),
-    decorationBox = { inner -> if (value.isEmpty()) Text("mp3 mp4 유튜브 다운로드", color = TextSecondary, fontSize = 16.sp); inner() },
+    decorationBox = { inner -> if (value.isEmpty()) Text(coupangColored(DL_HINT), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1); inner() },
   )
 }
 
@@ -249,7 +249,7 @@ private fun SearchFieldHome(value: String, onChange: (String) -> Unit, onGo: () 
     decorationBox = { inner ->
       Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
-          if (value.isEmpty()) Text("mp3 mp4 유튜브 다운로드", color = TextSecondary, fontSize = 15.sp)
+          if (value.isEmpty()) Text(coupangColored(DL_HINT), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
           inner()
         }
         Text("검색", color = LocalMacAmpSkin.current.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { onGo() })
@@ -257,3 +257,19 @@ private fun SearchFieldHome(value: String, onChange: (String) -> Unit, onGo: () 
     },
   )
 }
+
+private const val DL_HINT = "MP3 MP4 유튜브 영상 다운로더"
+
+/** 글자마다 쿠팡 로고 색(갈·빨·노·초·파)을 차례로 칠한다(상단 제목과 같은 방식). */
+private fun coupangColored(s: String) =
+  androidx.compose.ui.text.buildAnnotatedString {
+    var n = 0
+    s.forEach { ch ->
+      if (ch == ' ') append(ch)
+      else {
+        val c = com.example.ui.theme.CoupangLogoColors
+        pushStyle(androidx.compose.ui.text.SpanStyle(color = c[n % c.size])); append(ch); pop()
+        n++
+      }
+    }
+  }

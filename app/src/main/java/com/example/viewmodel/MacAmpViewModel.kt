@@ -353,7 +353,8 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       val refreshedUnshuffled = QueueManager.refreshTrackMetadata(playback.unshuffledQueueEntries, tracksById)
       val current =
         playback.currentTrack?.let { cur -> tracksById[cur.id] ?: cur }
-          ?: lib.tracks.firstOrNull()
+          // 아무것도 재생 전이면 보관함 맨 앞 곡(뉴진스 등)이 아니라 마지막에 들은 곡을 보여 준다
+          ?: (lib.tracks.maxByOrNull { it.lastPlayedAt }?.takeIf { it.lastPlayedAt > 0L } ?: lib.tracks.firstOrNull())
       val gainRamp = aux.transitions.second
       val effectiveIsPlaying =
         when (gainRamp.phase) {

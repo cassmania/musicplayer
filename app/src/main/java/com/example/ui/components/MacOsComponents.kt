@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -320,6 +322,31 @@ fun MacOsTopBar(
       }
     }
 
+  // 제목 모션: 세로 1.2배, 좌우로 천천히 흔들림(시스템 '애니메이션 끄기'면 멈춤)
+  val titleCtx = androidx.compose.ui.platform.LocalContext.current
+  val titleMotionOn =
+    remember {
+      android.provider.Settings.Global.getFloat(
+        titleCtx.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+      ) > 0f
+    }
+  val titleSway =
+    if (titleMotionOn) {
+      rememberInfiniteTransition(label = "titleSway").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec =
+          infiniteRepeatable(
+            tween(3600, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            AnimRepeatMode.Reverse,
+          ),
+        label = "titleSwayX",
+      )
+    } else null
+  // 제목+동그라미 묶음이 왼쪽 끝 ↔ 비디오 아이콘 옆까지 오간다(남는 폭을 재서 그만큼 이동)
+  var titleAreaW by remember { mutableStateOf(0) }
+  var titleRowW by remember { mutableStateOf(0) }
+
   BoxWithConstraints(modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
     val showExpandedUtilityIcons = maxWidth >= 520.dp
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -348,10 +375,14 @@ fun MacOsTopBar(
               .clip(RoundedCornerShape(10.dp))
               .border(0.8.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
         )
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).onSizeChanged { titleAreaW = it.width }) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier =
+              Modifier.onSizeChanged { titleRowW = it.width }.graphicsLayer {
+                translationX = (titleSway?.value ?: 0f) * (titleAreaW - titleRowW).coerceAtLeast(0)
+              },
           ) {
             Text(
               text = brandTitleStyled,
@@ -359,7 +390,8 @@ fun MacOsTopBar(
               fontWeight = FontWeight.Bold,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f, fill = false),
+              modifier =
+                Modifier.weight(1f, fill = false).padding(vertical = 2.dp).graphicsLayer { scaleY = 1.2f },
             )
             MacTrafficLights()
           }

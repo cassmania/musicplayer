@@ -136,6 +136,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
   var showSleepTimerDialog by remember { mutableStateOf(false) }
   var showScanDialog by remember { mutableStateOf(false) }
   var showBackupDialog by remember { mutableStateOf(false) }
+  var showTransferDialog by remember { mutableStateOf(false) }
   var showFaqDialog by remember { mutableStateOf(false) }
 
   // Collection cache for arbitrary custom collections
@@ -247,40 +248,56 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
     context.startActivity(Intent.createChooser(intent, chooserTitle))
   }
 
-  // mp3 파일 자체를 보낸다(캐시에 복사 → FileProvider). 실패하면 제목 글자만 공유
-  fun shareTrackFile(t: TrackItem) {
+  // mp3 파일 자체를 보낸다(캐시에 복사 → FileProvider). 하나도 못 읽으면 제목 글자만 공유
+  fun shareTrackFiles(list: List<TrackItem>) {
+    if (list.isEmpty()) return
+    if (list.size > 1) android.widget.Toast.makeText(context, "${list.size}곡 준비 중…", android.widget.Toast.LENGTH_SHORT).show()
     scope.launch {
-      val uri =
+      val uris =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-          runCatching {
-            val dir = java.io.File(context.cacheDir, "share").apply { mkdirs() }
-            dir.listFiles()?.forEach { it.delete() }
-            val src = Uri.parse(t.uriString)
-            val ext = (src.lastPathSegment ?: "").substringAfterLast('.', "").takeIf { it.length in 2..4 } ?: "mp3"
-            val base = "${t.artist} - ${t.title}".replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(80)
-            val out = java.io.File(dir, "$base.$ext")
-            val input =
-              if (src.scheme == null) java.io.FileInputStream(t.uriString) else context.contentResolver.openInputStream(src)
-            input!!.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
-            androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", out)
-          }.getOrNull()
+          val dir = java.io.File(context.cacheDir, "share").apply { mkdirs() }
+          dir.listFiles()?.forEach { it.delete() }
+          val used = HashSet<String>()
+          list.mapNotNull { t ->
+            runCatching {
+              val src = Uri.parse(t.uriString)
+              val ext = (src.lastPathSegment ?: "").substringAfterLast('.', "").takeIf { it.length in 2..4 } ?: "mp3"
+              val base = "${t.artist} - ${t.title}".replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(80)
+              var name = "$base.$ext"
+              var n = 2
+              while (!used.add(name)) name = "$base (${n++}).$ext"
+              val out = java.io.File(dir, name)
+              val input =
+                if (src.scheme == null) java.io.FileInputStream(t.uriString) else context.contentResolver.openInputStream(src)
+              input!!.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+              androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", out)
+            }.getOrNull()
+          }
         }
-      if (uri == null) {
+      if (uris.isEmpty()) {
         android.widget.Toast.makeText(context, "파일을 읽지 못해 제목만 공유합니다", android.widget.Toast.LENGTH_SHORT).show()
-        shareTextOrTrack("🎵 ${t.title} - ${t.artist}")
+        shareTextOrTrack(list.joinToString("\n") { "🎵 ${it.title} - ${it.artist}" })
         return@launch
       }
+      if (uris.size < list.size) {
+        android.widget.Toast.makeText(context, "${list.size - uris.size}곡은 파일을 읽지 못해 뺐습니다", android.widget.Toast.LENGTH_SHORT).show()
+      }
+      val clip = android.content.ClipData.newRawUri("music", uris[0]).apply { uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) } }
       val intent =
-        Intent(Intent.ACTION_SEND).apply {
+        if (uris.size == 1) {
+          Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+        } else {
+          Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+        }.apply {
           type = "audio/*"
-          putExtra(Intent.EXTRA_STREAM, uri)
-          putExtra(Intent.EXTRA_TITLE, t.title)
-          clipData = android.content.ClipData.newRawUri(t.title, uri)
+          clipData = clip
           addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-      context.startActivity(Intent.createChooser(intent, "${t.title} 보내기"))
+      context.startActivity(Intent.createChooser(intent, "음악 보내기"))
     }
   }
+
+  fun shareTrackFile(t: TrackItem) = shareTrackFiles(listOf(t))
 
   fun goHome() {
     vm.selectTab(LibraryTab.FOR_YOU)
@@ -721,11 +738,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   },
                   onOpenSkinTheme = { navController.navigate(RouteSkinTheme) },
                   onCycleBlurIntensity = vm::cycleGlassBlurIntensity,
-                  onShareLibrary = {
-                    val summary =
-                      state.tracks.take(10).joinToString("\n") { "• ${it.title} - ${it.artist}" }
-                    shareTextOrTrack("쿠팡 뮤직 플레이어 (Coupang Music Player) 내 음악 라이브러리 (${state.tracks.size}곡):\n$summary")
-                  },
+                  onShareLibrary = { showTransferDialog = true },
                   onOpenBackupRestore = { showBackupDialog = true },
                   onTogglePauseDisconnect = vm::setPauseOnDisconnect,
                   onToggleNotifications = vm::setNotifications,
@@ -853,6 +866,14 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
     )
   }
 
+  if (showTransferDialog) {
+    com.example.ui.screens.TransferMusicDialog(
+      tracks = state.tracks,
+      initialId = state.playback.currentTrack?.id,
+      onDismiss = { showTransferDialog = false },
+      onSend = { shareTrackFiles(it) },
+    )
+  }
   if (showBackupDialog) {
     BackupRestoreDialog(
       lastBackup = state.settings.lastBackupTimestamp,
