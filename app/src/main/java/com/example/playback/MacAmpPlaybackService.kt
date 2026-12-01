@@ -163,6 +163,8 @@ class MacAmpPlaybackService : MediaSessionService() {
 
   private var pauseOnDisconnectEnabled = true
   private var latestSettings = PlayerSettings()
+  private var shakeController: ServiceShakeController? = null
+  private var servicePrefsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
 
   private val isGainRamping: Boolean
     get() = activeRampPhase != GainRampPhase.IDLE
@@ -768,6 +770,41 @@ class MacAmpPlaybackService : MediaSessionService() {
     activeDeck = deckA
 
     mediaSession = MediaSession.Builder(this, activeDeck.sessionPlayer).build()
+
+    // 흔들기: 재생 중이면 화면이 꺼져 있어도 듣는다(한 번 = 다음 곡, 두 번 = 이전 곡)
+    shakeController =
+      ServiceShakeController(
+        context = this,
+        onNext = { activeDeck.sessionPlayer.seekToNextMediaItem() },
+        onPrevious = { activeDeck.sessionPlayer.seekToPreviousMediaItem() },
+      )
+    val servicePrefs = getSharedPreferences("service_prefs", Context.MODE_PRIVATE)
+    val audioPrefs = getSharedPreferences("audio_quality", Context.MODE_PRIVATE)
+    fun refreshShake() {
+      shakeController?.update(
+        enabled = servicePrefs.getBoolean("shake_enabled", true),
+        playing = activeDeck.player.isPlaying || isCrossfading,
+      )
+    }
+    val shakePlayingListener =
+      object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) = refreshShake()
+      }
+    deckA.player.addListener(shakePlayingListener)
+    deckB.player.addListener(shakePlayingListener)
+    servicePrefsListener =
+      android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when (key) {
+          "shake_enabled" -> refreshShake()
+          // 순수 음질 모드를 켜고 끄면 바로 효과를 다시 건다
+          "pure" -> {
+            applyAudioFxToDeck(deckA, latestSettings)
+            applyAudioFxToDeck(deckB, latestSettings)
+          }
+        }
+      }
+    servicePrefs.registerOnSharedPreferenceChangeListener(servicePrefsListener)
+    audioPrefs.registerOnSharedPreferenceChangeListener(servicePrefsListener)
     // 홈 화면 위젯: 곡·재생 상태가 바뀌면 다시 그린다(커버 읽기는 IO 스레드)
     val widgetListener =
       object : Player.Listener {
@@ -1155,9 +1192,12 @@ class MacAmpPlaybackService : MediaSessionService() {
     if (isActiveOrReady) {
       deck.fxManager.attachToSession(deck.player.audioSessionId)
     }
+    // 순수 음질 모드: EQ·베이스·가상 서라운드·리버브를 모두 끄고 원음 그대로 내보낸다
+    val pure = getSharedPreferences("audio_quality", Context.MODE_PRIVATE).getBoolean("pure", false)
+    val fxOn = settings.eqEnabled && !pure
     val auxEffectInfo =
       deck.fxManager.applySettings(
-        enabled = settings.eqEnabled,
+        enabled = fxOn,
         bands10 = settings.customBands10,
         bassStrength = settings.bassBoost,
         virtualizerStrength = settings.virtualizer,
@@ -1165,7 +1205,7 @@ class MacAmpPlaybackService : MediaSessionService() {
         useHardwareEq = deck.floatOut,
       )
     deck.eqProcessor.updateEq(
-      enabled = settings.eqEnabled,
+      enabled = fxOn,
       bands10 = settings.customBands10,
       virtualizerStrength = if (deck.fxManager.hasHardwareVirtualizer) 0 else settings.virtualizer,
       reverbIndex = if (deck.fxManager.hasHardwareReverb) 0 else settings.reverbIndex,
@@ -1192,6 +1232,11 @@ class MacAmpPlaybackService : MediaSessionService() {
   }
 
   override fun onDestroy() {
+    servicePrefsListener?.let {
+      getSharedPreferences("service_prefs", Context.MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(it)
+      getSharedPreferences("audio_quality", Context.MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(it)
+    }
+    shakeController?.release()
     runCatching { unregisterReceiver(becomingNoisyReceiver) }
     crossfadeMonitorJob?.cancel()
     activeFadeJob?.cancel()

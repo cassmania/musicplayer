@@ -90,6 +90,47 @@ class ShakeDetectorStateMachine(
 }
 
 /**
+ * 흔들기 순서 판정: 한 번 흔들면 다음 곡, 짧은 사이(약 1.1초) 두 번 흔들면 이전 곡.
+ * 한 번 흔든 뒤 두 번째를 기다려야 하므로 다음 곡은 약 1.1초 늦게 넘어간다.
+ * 센서 값만 받는 순수 로직이라 앱 화면·재생 서비스 어디서든 같이 쓴다.
+ */
+class ShakeSequencer(
+  private val doubleWindowMs: Long = DOUBLE_WINDOW_MS,
+  private val detector: ShakeDetectorStateMachine = ShakeDetectorStateMachine(cooldownMs = SECOND_SHAKE_COOLDOWN_MS),
+) {
+  enum class Action { NONE, NEXT, PREVIOUS }
+
+  companion object {
+    const val DOUBLE_WINDOW_MS = 1100L
+    // ponytail: 세게 한 번 흔들 때 남는 흔들림이 두 번째로 잡히지 않게 두는 쉬는 시간. 오작동이 잦으면 늘린다.
+    const val SECOND_SHAKE_COOLDOWN_MS = 450L
+  }
+
+  private var firstShakeMs = 0L
+
+  fun onSample(ax: Float, ay: Float, az: Float, timestampMs: Long): Action {
+    if (detector.onAccelerometerSample(ax, ay, az, timestampMs)) {
+      if (firstShakeMs != 0L && timestampMs - firstShakeMs <= doubleWindowMs) {
+        firstShakeMs = 0L
+        return Action.PREVIOUS
+      }
+      firstShakeMs = timestampMs
+      return Action.NONE
+    }
+    if (firstShakeMs != 0L && timestampMs - firstShakeMs > doubleWindowMs) {
+      firstShakeMs = 0L
+      return Action.NEXT
+    }
+    return Action.NONE
+  }
+
+  fun reset() {
+    firstShakeMs = 0L
+    detector.reset()
+  }
+}
+
+/**
  * Registers an accelerometer [SensorEventListener] strictly while the host Lifecycle is resumed
  * (app in foreground) and [enabled] is true. Unregisters immediately on pause/dispose.
  */
@@ -97,13 +138,15 @@ class ShakeDetectorStateMachine(
 fun ForegroundShakeSkipEffect(
   enabled: Boolean,
   onShakeSkip: () -> Unit,
+  onShakePrevious: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val view = LocalView.current
   val hapticFeedback = LocalHapticFeedback.current
   val currentOnShakeSkip by rememberUpdatedState(onShakeSkip)
-  val stateMachine = remember { ShakeDetectorStateMachine() }
+  val currentOnShakePrevious by rememberUpdatedState(onShakePrevious)
+  val stateMachine = remember { ShakeSequencer() }
 
   DisposableEffect(lifecycleOwner, enabled) {
     val sensorManager =
@@ -121,16 +164,23 @@ fun ForegroundShakeSkipEffect(
         override fun onSensorChanged(event: SensorEvent?) {
           if (event == null || event.values.size < 3) return
           val nowMs = SystemClock.elapsedRealtime()
-          val triggered =
-            stateMachine.onAccelerometerSample(
+          when (
+            stateMachine.onSample(
               ax = event.values[0],
               ay = event.values[1],
               az = event.values[2],
               timestampMs = nowMs,
             )
-          if (triggered) {
-            dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.MAJOR_MILESTONE)
-            currentOnShakeSkip()
+          ) {
+            ShakeSequencer.Action.NEXT -> {
+              dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.MAJOR_MILESTONE)
+              currentOnShakeSkip()
+            }
+            ShakeSequencer.Action.PREVIOUS -> {
+              dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.MAJOR_MILESTONE)
+              currentOnShakePrevious()
+            }
+            ShakeSequencer.Action.NONE -> Unit
           }
         }
 

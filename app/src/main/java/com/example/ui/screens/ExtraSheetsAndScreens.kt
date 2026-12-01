@@ -469,10 +469,10 @@ fun FaqDialog(
     title = { Text(if (isEn) "Coupang Music Player FAQ" else "쿠팡 뮤직 플레이어 FAQ") },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Q. Rust 코어는 어떻게 동작하나요?", fontWeight = FontWeight.Bold)
-        Text("rust/sonata_core 크레이트가 10밴드 바이쿼드 EQ 곡선 보간 및 manifest.json 검증을 담당하며, GitHub Actions에서 cargo-ndk로 arm64/x86_64 JNI 라이브러리를 빌드합니다.", style = MaterialTheme.typography.bodyMedium)
-        Text("Q. 스마트폰 업데이트는 어떻게 작동하나요?", fontWeight = FontWeight.Bold)
-        Text("설정 > 버전 업데이트에서 옵시디언 형식의 manifest.json / versions.json 피드를 조회해 새로운 스쿼클 테마 및 EQ 프리셋 번들을 즉시 적용합니다.", style = MaterialTheme.typography.bodyMedium)
+        Text("Q. 앱 업데이트는 어떻게 하나요?", fontWeight = FontWeight.Bold)
+        Text("설정 > 버전 업데이트에서 '업데이트 확인'을 누르면 새 버전을 찾아 내려받고 설치 창을 띄웁니다.", style = MaterialTheme.typography.bodyMedium)
+        Text("Q. 흔들기는 어떻게 쓰나요?", fontWeight = FontWeight.Bold)
+        Text("화면이 켜져 있을 때 한 번 흔들면 다음 곡, 짧게 두 번 흔들면 이전 곡입니다.", style = MaterialTheme.typography.bodyMedium)
       }
     },
     confirmButton = { TextButton(onClick = onDismiss) { Text(if (isEn) "OK" else "확인") } },

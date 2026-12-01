@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material.icons.rounded.Download
@@ -570,6 +571,54 @@ fun SettingsScreen(
         )
       }
       item {
+        // 순수 음질 모드: 재생 서비스가 바로 반영한다
+        val pCtx = androidx.compose.ui.platform.LocalContext.current
+        val pPrefs = remember { pCtx.getSharedPreferences("audio_quality", android.content.Context.MODE_PRIVATE) }
+        var pure by remember { mutableStateOf(pPrefs.getBoolean("pure", false)) }
+        SettingsToggleRow(
+          icon = Icons.Rounded.GraphicEq,
+          title = if (isEn) "Pure Sound Mode" else "순수 음질 모드",
+          subtitle =
+            if (isEn) "Turns off EQ, bass boost, virtual surround and reverb, and plays the original sound as is."
+            else "이퀄라이저·베이스 부스트·가상 서라운드·리버브를 모두 끄고 원음 그대로 재생합니다. 바로 적용됩니다.",
+          checked = pure,
+          onCheckedChange = {
+            pure = it
+            pPrefs.edit().putBoolean("pure", it).apply()
+          },
+          switchModifier = Modifier.testTag("settings_pure_switch"),
+        )
+      }
+      item {
+        // 끊김 방지: 배터리 최적화에서 제외
+        val bCtx = androidx.compose.ui.platform.LocalContext.current
+        val bOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        val pm = remember { bCtx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager }
+        var unrestricted by remember { mutableStateOf(pm.isIgnoringBatteryOptimizations(bCtx.packageName)) }
+        androidx.compose.runtime.DisposableEffect(bOwner) {
+          val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) unrestricted = pm.isIgnoringBatteryOptimizations(bCtx.packageName)
+          }
+          bOwner.lifecycle.addObserver(obs)
+          onDispose { bOwner.lifecycle.removeObserver(obs) }
+        }
+        SettingsActionRow(
+          icon = Icons.Rounded.BatteryChargingFull,
+          title = if (isEn) "Keep Playing in Background" else "재생 끊김 방지",
+          subtitle =
+            if (unrestricted) (if (isEn) "Battery restriction is off · OK" else "배터리 제한 없음 · 정상")
+            else (if (isEn) "Tap to exclude from battery optimization" else "눌러서 배터리 최적화에서 제외하면 화면을 꺼도 끊기지 않습니다"),
+          badgeCount = if (unrestricted) 0 else 1,
+          onClick = {
+            val i =
+              if (unrestricted) android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+              else android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:" + bCtx.packageName))
+            runCatching { bCtx.startActivity(i) }
+          },
+          modifier = Modifier.testTag("settings_battery_row"),
+        )
+      }
+      item {
         val gaplessSubtitle =
           when {
             s.gaplessEnabled && s.crossfadeEnabled ->
@@ -754,8 +803,8 @@ fun SettingsScreen(
           icon = Icons.Rounded.Vibration,
           title = if (isEn) "Shake to Skip" else "흔들어서 다음 곡",
           subtitle =
-            if (isEn) "Shake device while app is open to skip to next track"
-            else "앱이 화면에 열려 있을 때 기기를 흔들면 다음 곡으로 건너뜁니다",
+            if (isEn) "Shake once = next track, twice = previous. Screen on only (also outside the app while playing)"
+            else "한 번 흔들면 다음 곡, 두 번 흔들면 이전 곡. 화면이 켜져 있을 때만 작동합니다(재생 중이면 다른 앱 화면에서도)",
           checked = s.shakeToSkipEnabled,
           onCheckedChange = onToggleShakeToSkip,
           switchModifier = Modifier.testTag("settings_shake_to_skip_switch"),
@@ -885,15 +934,6 @@ fun SettingsScreen(
           icon = Icons.AutoMirrored.Rounded.HelpOutline,
           title = "FAQ",
           onClick = onOpenFaq,
-        )
-      }
-      item {
-        SettingsActionRow(
-          icon = Icons.Rounded.Code,
-          title = if (isEn) "Obsidian Manifest & Rust Core" else "매니페스트 & Rust 빌드 정보",
-          subtitle = state.rustEngineBanner,
-          onClick = onOpenManifestInspector,
-          modifier = Modifier.testTag("settings_manifest_inspector"),
         )
       }
       item {

@@ -1462,7 +1462,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
 
   private var autoTagJob: Job? = null
 
-  /** 태그 자동 수정·원본 커버(3초에 1곡 — 검색 서버 제한). 진행은 알림 줄로 보여 준다. */
+  /** 태그 자동 수정·원본 커버. 검색 간격은 AutoTag 가 서버별로 지킨다(Deezer 0.11초, iTunes 3초). */
   fun autoTagTracks(trackIds: List<String>, replaceCover: Boolean) {
     if (trackIds.isEmpty()) return
     if (autoTagJob?.isActive == true) {
@@ -1483,7 +1483,6 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
           if (i % 5 == 0 || i == trackIds.lastIndex) {
             showMessage("태그 자동 수정 " + (i + 1) + "/" + trackIds.size + " · 고친 곡 " + fixed)
           }
-          delay(3000L)
         }
         showMessage("태그 자동 수정 끝 · 고친 곡 " + fixed + (if (notFound > 0) " · 못 찾음 $notFound" else "") + (if (failed > 0) " · 실패 $failed" else ""))
       }
@@ -1926,7 +1925,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     val isEn = uiState.value.settings.language == LanguageMode.EN
     showMessage(
       if (v) {
-        if (isEn) "Shake-to-skip enabled (active in foreground)" else "흔들어서 다음 곡 건너뛰기 활성화 (앱 실행 중 작동)"
+        if (isEn) "Shake on · once = next, twice = previous (screen on only)" else "흔들기 켜짐 · 한 번 흔들면 다음 곡, 두 번 흔들면 이전 곡 (화면이 켜져 있을 때만)"
       } else {
         if (isEn) "Shake-to-skip disabled" else "흔들어서 다음 곡 건너뛰기 비활성화"
       },

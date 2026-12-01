@@ -279,9 +279,17 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
       scope.launch { bottomSheetState.partialExpand() }
     }
 
+    // 설정값을 재생 서비스에 알린다(서비스가 재생 중 흔들기를 듣는다)
+    val shakeCtx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(state.settings.shakeToSkipEnabled) {
+      shakeCtx.getSharedPreferences("service_prefs", android.content.Context.MODE_PRIVATE).edit()
+        .putBoolean("shake_enabled", state.settings.shakeToSkipEnabled).apply()
+    }
     ForegroundShakeSkipEffect(
-      enabled = state.settings.shakeToSkipEnabled,
+      // 재생 중에는 재생 서비스가 듣는다(화면이 켜져 있을 때만). 멈춰 있을 때만 여기서 듣는다.
+      enabled = state.settings.shakeToSkipEnabled && !state.playback.isPlaying,
       onShakeSkip = vm::skipNextFromShake,
+      onShakePrevious = vm::skipPrevious,
     )
 
     MacOsAmbientBackdrop {
@@ -695,11 +703,11 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onOpenManifestInspector = { navController.navigate(RouteOtaUpdates) },
                   onSendFeedback = {
                     val mailIntent =
-                      Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:support@heramusic.audio")).apply {
-                        putExtra(Intent.EXTRA_SUBJECT, "Coupang Music Player Feedback (v1.2.0)")
+                      Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:cassmania@gmail.com")).apply {
+                        putExtra(Intent.EXTRA_SUBJECT, "쿠팡 뮤직 플레이어 의견 (v" + com.example.BuildConfig.VERSION_NAME + ")")
                       }
                     runCatching { context.startActivity(mailIntent) }
-                      .onFailure { shareTextOrTrack("Coupang Music Player Feedback (v1.2.0)") }
+                      .onFailure { shareTextOrTrack("쿠팡 뮤직 플레이어 의견 (v" + com.example.BuildConfig.VERSION_NAME + ") → cassmania@gmail.com") }
                   },
                 )
               }

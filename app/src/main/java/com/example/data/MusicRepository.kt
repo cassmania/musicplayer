@@ -1076,6 +1076,10 @@ class MusicRepository(
       val (guessArtist, title) = AutoTag.cleanTitle(t.title)
       val known = t.artist.takeIf { it.isNotBlank() && !TrackMetadataInspectorShim.isPlaceholder(it) }
       val artist = known ?: guessArtist
+      // 이미 깔끔한 곡(정리할 제목 없음·가수·앨범·장르·커버 다 있음)은 검색하지 않는다
+      val clean = title == t.title && known != null && t.album.isNotBlank() && t.genre.isNotBlank() &&
+        !t.artworkUri.isNullOrBlank() && !t.isAiGeneratedArt
+      if (clean && !replaceCover) return@withContext 0
       val found =
         try {
           AutoTag.lookup(title, artist)
