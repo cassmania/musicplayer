@@ -519,6 +519,32 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       }
   }
 
+  /** 앱을 열었을 때 서비스가 이미 재생 중(위젯 등)이면 그 곡·목록을 이어받는다(안 하면 보관함 맨 앞 곡이 뜬다). */
+  private fun syncFromController(controller: MediaController) {
+    if (controller.mediaItemCount == 0) return
+    viewModelScope.launch {
+      val tracks =
+        kotlinx.coroutines.withTimeoutOrNull(8000) { uiState.first { it.tracks.isNotEmpty() } }?.tracks ?: return@launch
+      if (playbackFlow.value.queueEntries.isNotEmpty() || controller.mediaItemCount == 0) return@launch
+      val byId = tracks.associateBy { it.id }
+      val ordered = (0 until controller.mediaItemCount).mapNotNull { byId[controller.getMediaItemAt(it).mediaId] }
+      val curId = controller.currentMediaItem?.mediaId ?: return@launch
+      val idx = ordered.indexOfFirst { it.id == curId }
+      if (idx < 0) return@launch
+      val q = QueueManager.createQueue(ordered, idx)
+      playbackFlow.update {
+        it.copy(
+          currentTrack = ordered[idx],
+          queue = ordered,
+          queueEntries = q.entries,
+          currentQueueIndex = idx,
+          isPlaying = controller.isPlaying,
+          durationMs = controller.duration.coerceAtLeast(ordered[idx].durationMs),
+        )
+      }
+    }
+  }
+
   private fun connectMediaController() {
     val app = getApplication<Application>()
     val token = SessionToken(app, ComponentName(app, MacAmpPlaybackService::class.java))
@@ -531,6 +557,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
           mediaController = controller
           controller.repeatMode = playbackFlow.value.repeatMode.toMedia3RepeatMode()
           controller.shuffleModeEnabled = playbackFlow.value.shuffleEnabled
+          if (pendingPlayRequest == null) syncFromController(controller)
           pendingPlayRequest?.let { (tracks, idx, shuffle) ->
             pendingPlayRequest = null
             playTracks(tracks, idx, shuffle)
@@ -554,7 +581,11 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
               override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val controllerIdx = controller.currentMediaItemIndex
                 val trackId = mediaItem?.mediaId ?: return
-                val entryTrack = playbackFlow.value.queueEntries.getOrNull(controllerIdx)?.track
+                // 위치가 아니라 곡 번호(mediaId)로 찾는다: 위젯·서비스가 목록을 바꿔도 엉뚱한 곡이 안 뜬다
+                val entries = playbackFlow.value.queueEntries
+                val entryTrack =
+                  entries.getOrNull(controllerIdx)?.track?.takeIf { it.id == trackId }
+                    ?: entries.firstOrNull { it.track.id == trackId }?.track
                 val matched = entryTrack ?: uiState.value.tracks.firstOrNull { it.id == trackId }
                 playbackFlow.update { state ->
                   val safeIdx =

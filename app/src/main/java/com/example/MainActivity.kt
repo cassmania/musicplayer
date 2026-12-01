@@ -247,6 +247,41 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
     context.startActivity(Intent.createChooser(intent, chooserTitle))
   }
 
+  // mp3 파일 자체를 보낸다(캐시에 복사 → FileProvider). 실패하면 제목 글자만 공유
+  fun shareTrackFile(t: TrackItem) {
+    scope.launch {
+      val uri =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          runCatching {
+            val dir = java.io.File(context.cacheDir, "share").apply { mkdirs() }
+            dir.listFiles()?.forEach { it.delete() }
+            val src = Uri.parse(t.uriString)
+            val ext = (src.lastPathSegment ?: "").substringAfterLast('.', "").takeIf { it.length in 2..4 } ?: "mp3"
+            val base = "${t.artist} - ${t.title}".replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(80)
+            val out = java.io.File(dir, "$base.$ext")
+            val input =
+              if (src.scheme == null) java.io.FileInputStream(t.uriString) else context.contentResolver.openInputStream(src)
+            input!!.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+            androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", out)
+          }.getOrNull()
+        }
+      if (uri == null) {
+        android.widget.Toast.makeText(context, "파일을 읽지 못해 제목만 공유합니다", android.widget.Toast.LENGTH_SHORT).show()
+        shareTextOrTrack("🎵 ${t.title} - ${t.artist}")
+        return@launch
+      }
+      val intent =
+        Intent(Intent.ACTION_SEND).apply {
+          type = "audio/*"
+          putExtra(Intent.EXTRA_STREAM, uri)
+          putExtra(Intent.EXTRA_TITLE, t.title)
+          clipData = android.content.ClipData.newRawUri(t.title, uri)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+      context.startActivity(Intent.createChooser(intent, "${t.title} 보내기"))
+    }
+  }
+
   fun goHome() {
     vm.selectTab(LibraryTab.FOR_YOU)
     navController.popBackStack(RouteLibrary, inclusive = false)
@@ -370,7 +405,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   val brand =
                     if (state.settings.language == LanguageMode.EN) "Coupang Music Player"
                     else "쿠팡 뮤직 플레이어"
-                  shareTextOrTrack("🎵 ${t.title} - ${t.artist} ($brand)")
+                  shareTrackFile(t)
                 }
               },
               onLoadLrcFile = { pickLrcFileLauncher.launch(arrayOf("*/*")) },
@@ -454,7 +489,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                     val brand =
                       if (state.settings.language == LanguageMode.EN) "Coupang Music Player"
                       else "쿠팡 뮤직 플레이어"
-                    shareTextOrTrack("🎵 ${t.title} - ${t.artist} ($brand)")
+                    shareTrackFile(t)
                   },
                   onToggleMultiSelect = vm::toggleMultiSelectMode,
                   onEnterMultiSelect = vm::enterMultiSelectMode,
@@ -589,7 +624,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                       val brand =
                         if (state.settings.language == LanguageMode.EN) "Coupang Music Player"
                         else "쿠팡 뮤직 플레이어"
-                      shareTextOrTrack("🎵 ${t.title} - ${t.artist} ($brand)")
+                      shareTrackFile(t)
                     }
                   },
                   lyricsState = state.lyricsState,
