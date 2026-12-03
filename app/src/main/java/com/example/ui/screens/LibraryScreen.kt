@@ -332,6 +332,7 @@ fun LibraryScreen(
       LibraryTab.SONGS ->
         SongsContent(
           state = state,
+          onOpenDownloader = onOpenDownloader,
           isEn = isEn,
           onSortOrderChange = onSortOrderChange,
           onToggleSortDirection = onToggleSortDirection,
@@ -936,6 +937,7 @@ private fun ForYouContent(
           accentColor = skin.accent,
           onPickVaultFolder = onPickVaultFolder,
           onPickAudioFiles = onPickAudioFiles,
+          onOpenDownloader = onOpenDownloader,
           modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
       }
@@ -979,6 +981,7 @@ private fun SongsContent(
   onSaveSelectedAsPlaylist: () -> Unit,
   onPickVaultFolder: () -> Unit,
   onPickAudioFiles: () -> Unit,
+  onOpenDownloader: (String) -> Unit = {},
 ) {
   val skin = LocalMacAmpSkin.current
   val list = state.sortedFilteredTracks
@@ -1243,6 +1246,7 @@ private fun SongsContent(
             accentColor = skin.accent,
             onPickVaultFolder = onPickVaultFolder,
             onPickAudioFiles = onPickAudioFiles,
+            onOpenDownloader = onOpenDownloader,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
           )
         } else {
@@ -1399,6 +1403,7 @@ private fun EmptyLibraryOnboardingCard(
   accentColor: Color,
   onPickVaultFolder: () -> Unit,
   onPickAudioFiles: () -> Unit,
+  onOpenDownloader: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   Column(
@@ -1437,11 +1442,13 @@ private fun EmptyLibraryOnboardingCard(
     )
     Text(
       text =
-        if (isEn) "Scan a music folder or import local audio files (MP3, FLAC, WAV, AAC) to start listening."
-        else "음악 폴더를 스캔하거나 기기의 오디오 파일(MP3, FLAC, WAV, AAC)을 가져와 재생을 시작하세요.",
+        if (isEn) "Download MP3/MP4 from YouTube right here, or scan a folder / import local audio files."
+        else "유튜브에서 MP3·MP4를 바로 받거나, 음악 폴더를 스캔해 가져와 재생을 시작하세요.",
       style = MaterialTheme.typography.bodyMedium,
       color = TextSecondary,
     )
+    // 처음 설치해 곡이 하나도 없을 때도 다운로더(검색창)를 바로 쓸 수 있게 맨 위에 둔다
+    com.example.download.DownloadHomeBar(onSearch = onOpenDownloader, modifier = Modifier.testTag("empty_library_downloader"))
     Spacer(Modifier.height(4.dp))
     Row(
       modifier = Modifier.fillMaxWidth(),
