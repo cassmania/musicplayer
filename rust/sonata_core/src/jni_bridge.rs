@@ -87,3 +87,57 @@ pub extern "system" fn Java_com_example_rust_RustAudioBridge_nativeExtractPalett
         Err(_) => std::ptr::null_mut(),
     }
 }
+
+// ---------- 다운로더 MP3 변환(app.instastyle.Mp3Native) ----------
+
+/// 인코더를 만들고 손잡이(포인터)를 돌려준다. 실패하면 0.
+#[no_mangle]
+pub extern "system" fn Java_app_instastyle_Mp3Native_nOpen(_env: JNIEnv, _c: JClass, rate: jni::sys::jint, ch: jni::sys::jint, kbps: jni::sys::jint) -> jni::sys::jlong {
+    match crate::mp3::Mp3::new(rate.max(8000) as u32, ch as u8, kbps.max(32) as u32) {
+        Some(m) => Box::into_raw(Box::new(m)) as jni::sys::jlong,
+        None => 0,
+    }
+}
+
+/// 16비트 리틀엔디언 PCM 바이트 len 개를 넣고 MP3 바이트를 돌려준다(실패면 null).
+#[no_mangle]
+pub extern "system" fn Java_app_instastyle_Mp3Native_nEncode(
+    env: JNIEnv,
+    _c: JClass,
+    h: jni::sys::jlong,
+    pcm: jni::objects::JByteArray,
+    len: jni::sys::jint,
+) -> jni::sys::jbyteArray {
+    if h == 0 {
+        return std::ptr::null_mut();
+    }
+    let m = unsafe { &mut *(h as *mut crate::mp3::Mp3) };
+    let Ok(bytes) = env.convert_byte_array(&pcm) else { return std::ptr::null_mut() };
+    let n = (len.max(0) as usize).min(bytes.len()) / 2 * 2;
+    let samples: Vec<i16> = bytes[..n].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    let mut out = Vec::with_capacity(samples.len() * 5 / 8 + 7200);
+    if !m.encode(&samples, &mut out) {
+        return std::ptr::null_mut();
+    }
+    env.byte_array_from_slice(&out).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// 남은 프레임을 돌려주고 인코더를 푼다.
+#[no_mangle]
+pub extern "system" fn Java_app_instastyle_Mp3Native_nFinish(env: JNIEnv, _c: JClass, h: jni::sys::jlong) -> jni::sys::jbyteArray {
+    if h == 0 {
+        return std::ptr::null_mut();
+    }
+    let mut m = unsafe { Box::from_raw(h as *mut crate::mp3::Mp3) };
+    let mut out = Vec::with_capacity(8192);
+    m.finish(&mut out);
+    env.byte_array_from_slice(&out).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// 도중에 멈출 때 인코더만 푼다.
+#[no_mangle]
+pub extern "system" fn Java_app_instastyle_Mp3Native_nClose(_env: JNIEnv, _c: JClass, h: jni::sys::jlong) {
+    if h != 0 {
+        drop(unsafe { Box::from_raw(h as *mut crate::mp3::Mp3) });
+    }
+}

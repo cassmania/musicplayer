@@ -1,4 +1,5 @@
 pub mod eq;
+pub mod mp3;
 pub mod jni_bridge;
 pub mod manifest;
 pub mod palette;

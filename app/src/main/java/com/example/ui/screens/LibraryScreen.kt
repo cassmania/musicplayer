@@ -167,6 +167,8 @@ fun LibraryScreen(
   onClearTrackSelection: () -> Unit = {},
   onDeleteSelectedTracks: () -> Unit = {},
   onDeleteSingleTrack: (String) -> Unit = {},
+  // 저장공간에서 음악 파일 자체를 지우기
+  onDeleteTrackFile: (String) -> Unit = {},
   onOpenAiCoverStudio: (String?) -> Unit = {},
   onOpenDownloader: (String) -> Unit = {},
   onSaveTags: (trackId: String, title: String, artist: String, album: String, genre: String) -> Unit = { _, _, _, _, _ -> },
@@ -181,6 +183,7 @@ fun LibraryScreen(
   var contextTrack by remember { mutableStateOf<TrackItem?>(null) }
   var deleteConfirmTrack by remember { mutableStateOf<TrackItem?>(null) }
   var tagEditTrack by remember { mutableStateOf<TrackItem?>(null) }
+  var deleteFileConfirmTrack by remember { mutableStateOf<TrackItem?>(null) }
   var showCreatePlaylistDialog by remember { mutableStateOf(false) }
   var showCreateSmartDialog by remember { mutableStateOf(false) }
 
@@ -282,7 +285,11 @@ fun LibraryScreen(
                 color = if (selected) Color.White else Color.White.copy(alpha = 0.15f),
                 shape = CircleShape,
               )
-              .clickable { onSelectTab(tab) }
+              .clickable {
+                // 검색 중에 탭을 누르면 검색을 끝내고 그 탭으로
+                if (state.searchQuery.isNotBlank()) onSearchQueryChange("")
+                onSelectTab(tab)
+              }
               .padding(horizontal = 16.dp, vertical = 9.dp)
               .testTag("tab_${tab.name.lowercase()}"),
         ) {
@@ -296,7 +303,8 @@ fun LibraryScreen(
       }
     }
 
-    when (state.selectedTab) {
+    // 검색어가 있으면 어느 탭이든 검색 결과만 보인다
+    when (if (state.searchQuery.isNotBlank()) LibraryTab.FOR_YOU else state.selectedTab) {
       LibraryTab.FOR_YOU ->
         if (state.searchQuery.isNotBlank()) {
           LibrarySearchResultsContent(
@@ -471,6 +479,30 @@ fun LibraryScreen(
         contextTrack = null
         deleteConfirmTrack = track
       },
+      onDeleteFile = {
+        contextTrack = null
+        deleteFileConfirmTrack = track
+      },
+    )
+  }
+
+  deleteFileConfirmTrack?.let { track ->
+    AlertDialog(
+      onDismissRequest = { deleteFileConfirmTrack = null },
+      title = { Text(if (isEn) "Delete the file from storage?" else "저장공간에서 파일을 지울까요?") },
+      text = {
+        Text(
+          if (isEn) "'${track.title}' will be deleted from the phone storage and removed from all playlists. This cannot be undone."
+          else "'${track.title}' 음악 파일을 휴대폰 저장공간에서 지우고 모든 재생목록에서도 뺍니다. 되돌릴 수 없습니다.",
+        )
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          onDeleteTrackFile(track.id)
+          deleteFileConfirmTrack = null
+        }, modifier = Modifier.testTag("delete_file_confirm")) { Text(if (isEn) "Delete file" else "파일 삭제", color = Color(0xFFFF5A5F)) }
+      },
+      dismissButton = { TextButton(onClick = { deleteFileConfirmTrack = null }) { Text(if (isEn) "Cancel" else "취소") } },
     )
   }
 
@@ -644,7 +676,7 @@ private fun ForYouContent(
       }
     },
     "import" to {
-      // Obsidian-style Quick Vault Import Pill Row
+      // 폴더 스캔 · 파일 추가 단추 줄
       item {
         Row(
           modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -664,7 +696,7 @@ private fun ForYouContent(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = skin.accent, modifier = Modifier.size(20.dp))
               Text(
-                text = if (isEn) "Add Music Vault" else "Vault 폴더 스캔",
+                text = if (isEn) "Scan Folder" else "폴더 스캔",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = TextPrimary,
@@ -987,7 +1019,10 @@ private fun SongsContent(
   val list = state.sortedFilteredTracks
   var showSortMenu by remember { mutableStateOf(false) }
 
+  val songsListState = androidx.compose.foundation.lazy.rememberLazyListState()
+  Box(modifier = Modifier.fillMaxSize()) {
   LazyColumn(
+    state = songsListState,
     modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(bottom = 20.dp),
   ) {
@@ -1351,6 +1386,13 @@ private fun SongsContent(
       }
     }
   }
+  // 곡이 많을 때 맨 위·맨 아래로 바로 가기
+  com.example.ui.components.ScrollJumpButtons(
+    listState = songsListState,
+    isEn = isEn,
+    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 24.dp),
+  )
+  }
 }
 
 @Composable
@@ -1418,6 +1460,8 @@ private fun EmptyLibraryOnboardingCard(
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    // 앱을 처음 설치해 곡이 없을 때: 유튜브 MP3·MP4 다운로더를 폴더 스캔·파일 추가보다 맨 앞에 둔다
+    com.example.download.DownloadHomeBar(onSearch = onOpenDownloader, modifier = Modifier.testTag("empty_library_downloader"))
     Box(
       modifier =
         Modifier
@@ -1447,8 +1491,6 @@ private fun EmptyLibraryOnboardingCard(
       style = MaterialTheme.typography.bodyMedium,
       color = TextSecondary,
     )
-    // 처음 설치해 곡이 하나도 없을 때도 다운로더(검색창)를 바로 쓸 수 있게 맨 위에 둔다
-    com.example.download.DownloadHomeBar(onSearch = onOpenDownloader, modifier = Modifier.testTag("empty_library_downloader"))
     Spacer(Modifier.height(4.dp))
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -2019,7 +2061,7 @@ private fun FoldersVaultContent(
         ) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = skin.accent)
-            Text(if (isEn) "Mount Vault" else "Vault 폴더 추가", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
+            Text(if (isEn) "Add Folder" else "폴더 추가", color = TextPrimary, style = MaterialTheme.typography.bodyMedium)
           }
         }
         Box(
@@ -2524,6 +2566,7 @@ private fun TrackContextDialog(
   onEditTags: () -> Unit,
   onOpenFolder: (() -> Unit)? = null,
   onDelete: (() -> Unit)? = null,
+  onDeleteFile: (() -> Unit)? = null,
 ) {
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -2546,7 +2589,12 @@ private fun TrackContextDialog(
         }
         if (onDelete != null) {
           TextButton(onClick = onDelete, modifier = Modifier.fillMaxWidth().testTag("track_context_delete")) {
-            Text(if (isEn) "Delete from library" else "보관함에서 삭제", color = Color(0xFFFF5A5F))
+            Text(if (isEn) "Remove from library (keep file)" else "보관함에서만 빼기 (파일은 그대로)", color = Color(0xFFFF5A5F))
+          }
+        }
+        if (onDeleteFile != null) {
+          TextButton(onClick = onDeleteFile, modifier = Modifier.fillMaxWidth().testTag("track_context_delete_file")) {
+            Text(if (isEn) "Delete file from storage" else "저장공간에서 파일 삭제", color = Color(0xFFFF5A5F))
           }
         }
         TextButton(

@@ -132,23 +132,20 @@ object LibrarySorter {
     ascending: Boolean,
   ): List<TrackItem> {
     val q = query.trim().lowercase()
+    val fields = { track: TrackItem ->
+      when (scope) {
+        SearchFilterScope.ALL -> track.title + " " + track.artist + " " + track.album + " " + track.folderName + " " + track.genre + " " + fileNameOf(track)
+        SearchFilterScope.TRACKS -> track.title + " " + fileNameOf(track)
+        SearchFilterScope.ALBUMS -> track.album
+        SearchFilterScope.ARTISTS -> track.artist
+      }
+    }
+    // 검색어 그대로(띄어쓰기 무시) 들어 있는 곡이 있으면 그 곡만, 없으면 낱말이 모두 들어 있는 곡으로 넓힌다
     val filtered =
       if (q.isEmpty()) tracks
-      else tracks.filter { track ->
-        when (scope) {
-          SearchFilterScope.ALL ->
-            track.title.lowercase().contains(q) ||
-              track.artist.lowercase().contains(q) ||
-              track.album.lowercase().contains(q) ||
-              track.folderName.lowercase().contains(q) ||
-              track.genre.lowercase().contains(q)
-          SearchFilterScope.TRACKS ->
-            track.title.lowercase().contains(q)
-          SearchFilterScope.ALBUMS ->
-            track.album.lowercase().contains(q)
-          SearchFilterScope.ARTISTS ->
-            track.artist.lowercase().contains(q)
-        }
+      else {
+        val phrase = normalizeForSearch(q)
+        tracks.filter { normalizeForSearch(fields(it)).contains(phrase) }.ifEmpty { tracks.filter { matchesQuery(fields(it), q) } }
       }
 
     val comparator: Comparator<TrackItem> =
@@ -208,6 +205,20 @@ object LibrarySorter {
       .sortedBy { it.key.lowercase() }
   }
 
+  /** 검색어 맞추기: 띄어쓰기·대소문자·기호를 무시하고, 여러 낱말이면 모두 들어 있어야 맞음 ("아이브 kitsch" → 가수+제목) */
+  fun matchesQuery(text: String, query: String): Boolean {
+    val hay = normalizeForSearch(text)
+    val words = query.trim().lowercase().split(Regex("\\s+")).map(::normalizeForSearch).filter { it.isNotEmpty() }
+    if (words.isEmpty()) return true
+    return words.all { hay.contains(it) }
+  }
+
+  private fun normalizeForSearch(s: String): String =
+    s.lowercase().filter { it.isLetterOrDigit() }
+
+  private fun fileNameOf(t: TrackItem): String =
+    runCatching { java.net.URLDecoder.decode(t.uriString.replace("+", "%2B"), "UTF-8") }.getOrDefault(t.uriString).substringAfterLast('/').substringAfterLast(':').substringBeforeLast('.')
+
   fun searchGrouped(
     tracks: List<TrackItem>,
     query: String,
@@ -236,7 +247,7 @@ object LibrarySorter {
         tracks
           .groupBy { it.album }
           .entries
-          .filter { (album, _) -> album.lowercase().contains(q) }
+          .filter { (album, _) -> matchesQuery(album, q) }
           .sortedBy { it.key.lowercase() }
       } else {
         emptyList()
@@ -247,7 +258,7 @@ object LibrarySorter {
         tracks
           .groupBy { it.artist }
           .entries
-          .filter { (artist, _) -> artist.lowercase().contains(q) }
+          .filter { (artist, _) -> matchesQuery(artist, q) }
           .sortedBy { it.key.lowercase() }
       } else {
         emptyList()
