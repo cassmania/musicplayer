@@ -99,7 +99,7 @@ fun DownloadScreen(
   val listState = rememberLazyListState()
   LaunchedEffect(listState, st.items.size) {
     snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-      .collect { last -> if (last >= st.items.size - 4 && st.items.isNotEmpty()) DlHub.more() }
+      .collect { last -> if (st.items.isNotEmpty() && last >= listState.layoutInfo.totalItemsCount - 4) DlHub.more() }
   }
 
   Column(modifier = modifier.fillMaxSize()) {
@@ -114,6 +114,17 @@ fun DownloadScreen(
         Chip("MP3", st.mode == "mp3", accent) { DlHub.setMode("mp3") }
         Chip("MP4", st.mode == "mp4", accent) { DlHub.setMode("mp4") }
         Chip("4K", st.mode == "mp4hi", accent) { DlHub.setMode("mp4hi") }
+      }
+      Row(modifier = Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        TypeBadge(dlModeLabel(st.mode), formatColor(st.mode))
+        Text(
+          "  " + when (st.mode) {
+            "mp4" -> "영상+소리 · 최대 1080p"
+            "mp4hi" -> "영상+소리 · 최대 2160p (4K가 없는 영상은 가장 높은 화질)"
+            else -> "소리만 · 영상 없음"
+          },
+          color = TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
       }
       Row(
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -147,9 +158,43 @@ fun DownloadScreen(
         Text(st.error, color = TextSecondary, modifier = Modifier.padding(vertical = 16.dp))
       }
       LazyColumn(state = listState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(st.items, key = { it.url }) { item ->
-          val job = st.jobs.firstOrNull { it.url == item.url && it.st != "error" && it.st != "stop" }
-          ResultRow(item, job, accent, onGet = { request(item) }, onCancel = { job?.let { DlHub.cancel(it.id) } })
+        st.items.forEach { r ->
+          val ex = if (r.isPlaylist) st.expanded[r.url] else null
+          item(key = r.url) {
+            val job = st.jobs.firstOrNull { it.url == r.url && it.st != "error" && it.st != "stop" }
+            ResultRow(
+              r, job, st.mode, accent, expanded = ex != null,
+              onGet = { request(r) }, onCancel = { job?.let { DlHub.cancel(it.id) } }, onToggle = { DlHub.toggleExpand(r) },
+            )
+          }
+          if (ex != null) {
+            when {
+              ex.loading -> item(key = "${r.url}#loading") {
+                Row(Modifier.fillMaxWidth().padding(start = 24.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                  CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                  Text("  곡 목록 불러오는 중…", color = TextSecondary, fontSize = 12.sp)
+                }
+              }
+              ex.error.isNotEmpty() -> item(key = "${r.url}#error") {
+                Text(ex.error, color = TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(start = 24.dp, top = 4.dp, bottom = 4.dp))
+              }
+              else -> {
+                item(key = "${r.url}#head") {
+                  Row(Modifier.fillMaxWidth().padding(start = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${ex.tracks.size}곡", color = TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { request(r) }) { Text("모두 ${dlModeLabel(st.mode)} 다운", color = accent, fontSize = 12.sp) }
+                  }
+                }
+                items(ex.tracks, key = { "${r.url}|${it.url}" }) { t ->
+                  val job = st.jobs.firstOrNull { it.url == t.url && it.st != "error" && it.st != "stop" }
+                  ResultRow(
+                    t, job, st.mode, accent, modifier = Modifier.padding(start = 24.dp),
+                    onGet = { request(t) }, onCancel = { job?.let { DlHub.cancel(it.id) } },
+                  )
+                }
+              }
+            }
+          }
         }
         if (st.busy) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp)) } }
       }
@@ -182,15 +227,29 @@ private fun Chip(text: String, on: Boolean, accent: Color, onClick: () -> Unit) 
 }
 
 @Composable
-private fun ResultRow(item: DlItem, job: DlJob?, accent: Color, onGet: () -> Unit, onCancel: () -> Unit) {
+private fun ResultRow(
+  item: DlItem,
+  job: DlJob?,
+  mode: String,
+  accent: Color,
+  modifier: Modifier = Modifier,
+  expanded: Boolean = false,
+  onGet: () -> Unit,
+  onCancel: () -> Unit,
+  onToggle: () -> Unit = {},
+) {
   Row(
-    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.07f)).padding(8.dp),
+    modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = if (expanded) 0.12f else 0.07f))
+      .clickable(enabled = item.isPlaylist, onClick = onToggle).padding(8.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    AsyncImage(
-      model = item.thumb, contentDescription = null, contentScale = ContentScale.Crop,
-      modifier = Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.08f)),
-    )
+    Box {
+      AsyncImage(
+        model = item.thumb, contentDescription = null, contentScale = ContentScale.Crop,
+        modifier = Modifier.size(width = 96.dp, height = 54.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.08f)),
+      )
+      TypeBadge(kindLabel(item), kindColor(item), Modifier.align(Alignment.BottomStart).padding(3.dp))
+    }
     Spacer(Modifier.width(10.dp))
     Column(modifier = Modifier.weight(1f)) {
       Text(item.title, color = TextPrimary, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -201,21 +260,63 @@ private fun ResultRow(item: DlItem, job: DlJob?, accent: Color, onGet: () -> Uni
       }
       Text(sub, color = TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
       if (job != null && (job.st == "run" || job.st == "wait")) {
-        LinearProgressIndicator(progress = { job.p }, color = accent, modifier = Modifier.fillMaxWidth().padding(top = 5.dp))
-        Text("${job.msg} · ${(job.p * 100).toInt()}%", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        LinearProgressIndicator(progress = { job.p }, color = formatColor(job.mode), modifier = Modifier.fillMaxWidth().padding(top = 5.dp))
+        Text("${dlModeLabel(job.mode)} · ${job.msg} · ${(job.p * 100).toInt()}%", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+      } else if (job != null && job.st == "done") {
+        Text("${dlModeLabel(job.mode)}로 받음", color = formatColor(job.mode), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
       }
     }
     Spacer(Modifier.width(8.dp))
     val running = job != null && (job.st == "run" || job.st == "wait")
     val done = job?.st == "done"
+    val label = when {
+      item.isPlaylist -> if (expanded) "접기 ▴" else "곡 보기 ▾"
+      running -> "취소"
+      done -> "완료 ✓"
+      else -> when (mode) { "mp4" -> "MP4 다운"; "mp4hi" -> "4K 다운"; else -> "MP3 다운" }
+    }
+    val bg = when {
+      item.isPlaylist -> Color.White.copy(alpha = 0.16f)
+      done || running -> Color.White.copy(alpha = 0.12f)
+      else -> formatColor(mode)
+    }
     Text(
-      when { running -> "취소"; done -> "완료 ✓"; item.isPlaylist -> "전체 다운"; else -> "다운" },
+      label,
       color = if (done) TextSecondary else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-      modifier = Modifier.clip(RoundedCornerShape(50)).background(if (done || running) Color.White.copy(alpha = 0.12f) else accent)
-        .clickable(enabled = !done) { if (running) onCancel() else onGet() }.padding(horizontal = 14.dp, vertical = 8.dp),
+      modifier = Modifier.clip(RoundedCornerShape(50)).background(bg)
+        .clickable(enabled = item.isPlaylist || !done) {
+          when { item.isPlaylist -> onToggle(); running -> onCancel(); else -> onGet() }
+        }.padding(horizontal = 14.dp, vertical = 8.dp),
     )
   }
 }
+
+/** 작은 꼬리표(영상·음원·앨범·형식). */
+@Composable
+private fun TypeBadge(text: String, color: Color, modifier: Modifier = Modifier) {
+  Text(
+    text, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+    modifier = modifier.clip(RoundedCornerShape(4.dp)).background(color).padding(horizontal = 5.dp, vertical = 1.dp),
+  )
+}
+
+private val VideoColor = Color(0xFF2F80ED)   // 영상(MP4·4K)
+private val AudioColor = Color(0xFF27AE60)   // 음원(MP3)
+private val ListColor = Color(0xFF8E6CEF)    // 앨범·재생목록
+
+private fun kindLabel(item: DlItem) = when {
+  item.isPlaylist -> if (item.src == "ytm") "앨범" else "재생목록"
+  item.src == "yt" -> "영상"
+  else -> "음원"
+}
+
+private fun kindColor(item: DlItem) = when {
+  item.isPlaylist -> ListColor
+  item.src == "yt" -> VideoColor
+  else -> AudioColor
+}
+
+private fun formatColor(mode: String) = if (dlModeIsVideo(mode)) VideoColor else AudioColor
 
 /** 홈 화면 칸: 검색창 한 줄. 누르거나 검색하면 받기 화면으로 간다. */
 @Composable
