@@ -504,7 +504,8 @@ class MusicRepository(
     if (nextFav) {
       val existingRefs = libraryDao.getPlaylistRefsSnapshot(favPlaylist.id)
       if (existingRefs.none { it.trackId == trackId }) {
-        val nextSortOrder = (existingRefs.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        // 즐겨찾기도 새 곡은 맨 위에
+        val nextSortOrder = (existingRefs.minOfOrNull { it.sortOrder } ?: 0) - 1
         libraryDao.insertPlaylistTrack(PlaylistTrackCrossRef(favPlaylist.id, trackId, nextSortOrder))
       }
     } else {
@@ -537,10 +538,11 @@ class MusicRepository(
       val playlist = libraryDao.getPlaylistById(playlistId) ?: return@withContext 0
       val existingRefs = libraryDao.getPlaylistRefsSnapshot(playlistId)
       val existingIds = existingRefs.mapTo(mutableSetOf()) { it.trackId }
-      var nextSortOrder = (existingRefs.maxOfOrNull { it.sortOrder } ?: -1) + 1
       val dupe = DuplicateGuard(trackDao.getAllTracksSnapshot())
       existingIds.forEach(dupe::seen)
       val toAddIds = trackIds.distinct().filter { it !in existingIds && dupe.accept(it) }
+      // 새로 넣는 곡은 맨 위에(넣은 순서 그대로) 온다: 지금 가장 작은 순번보다 앞 번호를 준다
+      var nextSortOrder = (existingRefs.minOfOrNull { it.sortOrder } ?: 0) - toAddIds.size
       if (toAddIds.isNotEmpty()) {
         val refs =
           toAddIds.map { trackId ->
@@ -759,16 +761,67 @@ class MusicRepository(
       removed
     }
 
+  /** 폴더 권한을 읽기+쓰기로 잡는다(저장공간에서 파일 지우기에 쓰기 권한이 필요). 쓰기를 못 받은 폴더면 읽기만. */
+  private fun takeTreeGrant(treeUri: Uri) {
+    val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    runCatching { context.contentResolver.takePersistableUriPermission(treeUri, rw) }
+      .onFailure { runCatching { context.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+  }
+
+  /** 저장공간에서 지운 결과: 바로 지운 곡, 사용자 확인 창이 필요한 곡(MediaStore 주소), 못 지운 곡 수 */
+  data class FileDeleteResult(val deleted: List<String>, val needConfirm: List<Pair<String, Uri>>, val failed: Int)
+
+  /** 음악 파일을 저장공간에서 지운다. 지운 곡은 보관함·모든 재생목록에서도 뺀다. */
+  suspend fun deleteTrackFiles(trackIds: List<String>): FileDeleteResult =
+    withContext(Dispatchers.IO) {
+      val all = trackDao.getAllTracksSnapshot().associateBy { it.id }
+      val deleted = mutableListOf<String>()
+      val confirm = mutableListOf<Pair<String, Uri>>()
+      var failed = 0
+      for (id in trackIds.distinct()) {
+        val t = all[id] ?: continue
+        val uri = Uri.parse(t.uriString)
+        val ok =
+          runCatching {
+            when {
+              uri.scheme == null || uri.scheme == "file" ->
+                java.io.File(uri.path ?: t.uriString).let { !it.exists() || it.delete() }
+              DocumentsContract.isDocumentUri(context, uri) ->
+                DocumentsContract.deleteDocument(context.contentResolver, uri)
+              else -> context.contentResolver.delete(uri, null, null) > 0
+            }
+          }.getOrDefault(false)
+        if (ok) {
+          deleted += id
+          continue
+        }
+        // 폴더 쓰기 권한이 없으면 같은 파일을 MediaStore 에서 찾아 시스템 확인 창으로 지운다
+        val media = if (uri.authority == MediaStore.AUTHORITY) uri else findMediaStoreUri(uri)
+        if (media != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) confirm += id to media else failed++
+      }
+      if (deleted.isNotEmpty()) deleteLibraryTracks(deleted)
+      FileDeleteResult(deleted, confirm, failed)
+    }
+
+  private fun findMediaStoreUri(doc: Uri): Uri? =
+    runCatching {
+      val name =
+        context.contentResolver.query(doc, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+          if (it.moveToFirst()) it.getString(0) else null
+        } ?: return null
+      for (base in listOf(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)) {
+        context.contentResolver.query(base, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf(name), null)?.use { c ->
+          if (c.moveToFirst()) return ContentUris.withAppendedId(base, c.getLong(0))
+        }
+      }
+      null
+    }.getOrNull()
+
   suspend fun scanVaultTree(treeUri: Uri): Int =
     withContext(Dispatchers.IO) {
-      runCatching {
-        context.contentResolver.takePersistableUriPermission(
-          treeUri,
-          Intent.FLAG_GRANT_READ_URI_PERMISSION,
-        )
-      }
+      takeTreeGrant(treeUri)
       val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-      val folderName = rootDocId.substringAfterLast('/').substringAfterLast(':').ifBlank { "Music Vault" }
+      val folderName = rootDocId.substringAfterLast('/').substringAfterLast(':').ifBlank { "음악" }
       val found = mutableListOf<TrackEntity>()
       scanDocumentTreeRecursive(treeUri, rootDocId, folderName, found, depth = 0)
       if (found.isNotEmpty()) {
@@ -780,9 +833,7 @@ class MusicRepository(
   /** 고른 폴더(하위 폴더 포함)의 음악을 보관함과 플레이리스트에 함께 넣는다. */
   suspend fun importTreeToPlaylist(treeUri: Uri, playlistId: Long): Int =
     withContext(Dispatchers.IO) {
-      runCatching {
-        context.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-      }
+      takeTreeGrant(treeUri)
       val playlist = libraryDao.getPlaylistById(playlistId) ?: return@withContext 0
       val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
       val folderName = rootDocId.substringAfterLast('/').substringAfterLast(':').ifBlank { playlist.name }
@@ -821,11 +872,7 @@ class MusicRepository(
           scanDocumentTreeRecursive(treeUri, docId, name, out, depth + 1)
         } else if (
           mime.startsWith("audio/") ||
-            name.endsWith(".mp3", ignoreCase = true) ||
-            name.endsWith(".flac", ignoreCase = true) ||
-            name.endsWith(".m4a", ignoreCase = true) ||
-            name.endsWith(".wav", ignoreCase = true) ||
-            name.endsWith(".ogg", ignoreCase = true)
+            AUDIO_EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
         ) {
           val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
           extractAudioMetadata(docUri, folderName, name)?.let { out.add(it) }
@@ -1313,3 +1360,8 @@ const val CUSTOM_THEME_PREFIX = "custom_"
 internal object TrackMetadataInspectorShim {
   fun isPlaceholder(v: String): Boolean = com.example.ai.TrackMetadataInspector.isPlaceholderTag(v) || v == "알 수 없는 가수"
 }
+
+/** 폴더 스캔에서 음악으로 받아들이는 확장자(ExoPlayer + FFmpeg 해독기로 재생되는 것) */
+val AUDIO_EXTENSIONS = listOf(
+  ".mp3", ".flac", ".m4a", ".m4b", ".mp4", ".aac", ".wav", ".ogg", ".oga", ".opus", ".webm", ".mka", ".3gp", ".amr", ".ac3", ".mp2",
+)

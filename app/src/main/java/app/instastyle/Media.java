@@ -41,10 +41,12 @@ final class Media {
         dec.start();
         int rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE), ch = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
         LameEncoder enc = null;
+        long nat = 0;   // 네이티브(Rust LAME) 인코더 손잡이. 0 이면 jump3r
+        boolean natTried = false;
         byte[] mp3 = null, pcm = new byte[0];
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         boolean inDone = false;
-        try (OutputStream out = new FileOutputStream(dst)) {
+        try (OutputStream out = new java.io.BufferedOutputStream(new FileOutputStream(dst), 1 << 16)) {
             if (id3 != null) out.write(id3);
             while (true) {
                 if (stop.get()) throw new IOException("멈춤");
@@ -64,7 +66,11 @@ final class Media {
                     ch = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
                 } else if (oi >= 0) {
                     if (info.size > 0) {
-                        if (enc == null) {
+                        if (!natTried) {
+                            natTried = true;
+                            if (Mp3Native.available) try { nat = Mp3Native.nOpen(rate, Math.min(ch, 2), kbps); } catch (Throwable t) { nat = 0; }
+                        }
+                        if (nat == 0 && enc == null) {
                             int outCh = Math.min(ch, 2);
                             enc = new LameEncoder(new javax.sound.sampled.AudioFormat(rate, 16, outCh, true, false), kbps,
                                     outCh == 1 ? LameEncoder.CHANNEL_MODE_MONO : LameEncoder.CHANNEL_MODE_JOINT_STEREO, LameEncoder.QUALITY_MIDDLE, false);
@@ -75,10 +81,16 @@ final class Media {
                         if (pcm.length < info.size) pcm = new byte[info.size];
                         b.order(ByteOrder.LITTLE_ENDIAN).get(pcm, 0, info.size);
                         int len = ch > 2 ? firstTwo(pcm, info.size, ch) : info.size;
-                        int step = enc.getPCMBufferSize();
-                        for (int o = 0; o < len; o += step) {
-                            int n = enc.encodeBuffer(pcm, o, Math.min(step, len - o), mp3);
-                            if (n > 0) out.write(mp3, 0, n);
+                        if (nat != 0) {
+                            byte[] m = Mp3Native.nEncode(nat, pcm, len);
+                            if (m == null) throw new IOException("MP3 변환 실패");
+                            out.write(m);
+                        } else {
+                            int step = enc.getPCMBufferSize();
+                            for (int o = 0; o < len; o += step) {
+                                int n = enc.encodeBuffer(pcm, o, Math.min(step, len - o), mp3);
+                                if (n > 0) out.write(mp3, 0, n);
+                            }
                         }
                         if (dur > 0) cb.at(Math.min(1f, info.presentationTimeUs / (float) dur));
                     }
@@ -86,12 +98,18 @@ final class Media {
                     if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
                 }
             }
+            if (nat != 0) {
+                byte[] m = Mp3Native.nFinish(nat);
+                nat = 0;
+                if (m != null) out.write(m);
+            }
             if (enc != null) {
                 int n = enc.encodeFinish(mp3);
                 if (n > 0) out.write(mp3, 0, n);
                 enc.close();
             }
         } finally {
+            if (nat != 0) Mp3Native.nClose(nat);
             dec.stop();
             dec.release();
             ex.release();

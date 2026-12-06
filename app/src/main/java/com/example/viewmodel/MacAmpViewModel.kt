@@ -1318,6 +1318,43 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  /** 저장공간에서 지우기에 시스템 확인 창이 필요할 때 화면이 띄울 요청(확인되면 곡 id 들을 보관함에서 뺀다) */
+  data class DeleteConfirm(val sender: android.content.IntentSender, val ids: List<String>)
+  val deleteConfirm = kotlinx.coroutines.flow.MutableStateFlow<DeleteConfirm?>(null)
+
+  /** 음악 파일을 휴대폰 저장공간에서 지운다(보관함·모든 재생목록에서도 빠짐). */
+  fun deleteTrackFiles(trackIds: List<String>) {
+    val ids = trackIds.distinct()
+    if (ids.isEmpty()) return
+    val isEn = uiState.value.settings.language == LanguageMode.EN
+    viewModelScope.launch {
+      val r = repository.deleteTrackFiles(ids)
+      if (r.deleted.isNotEmpty()) {
+        reconcilePlaybackAfterTrackDeletion(r.deleted.toSet())
+        navFilterFlow.update { it.copy(selectedTrackIds = it.selectedTrackIds - r.deleted.toSet()) }
+      }
+      if (r.needConfirm.isNotEmpty() && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        runCatching {
+          val pi = android.provider.MediaStore.createDeleteRequest(getApplication<Application>().contentResolver, r.needConfirm.map { it.second })
+          deleteConfirm.value = DeleteConfirm(pi.intentSender, r.needConfirm.map { it.first })
+        }
+      }
+      if (r.deleted.isNotEmpty() || r.failed > 0) {
+        showMessage(
+          if (isEn) "Deleted ${r.deleted.size} file(s)" + (if (r.failed > 0) ", ${r.failed} failed" else "")
+          else "${r.deleted.size}곡 파일을 저장공간에서 지웠습니다" + (if (r.failed > 0) " · 못 지운 파일 ${r.failed}곡" else ""),
+        )
+      }
+    }
+  }
+
+  /** 시스템 삭제 확인 창의 결과 */
+  fun onDeleteConfirmed(ok: Boolean) {
+    val d = deleteConfirm.value ?: return
+    deleteConfirm.value = null
+    if (ok) deleteLibraryTracks(d.ids)
+  }
+
   fun deleteLibraryTracks(trackIds: List<String>) {
     val distinctIds = trackIds.distinct()
     if (distinctIds.isEmpty()) return
@@ -1656,7 +1693,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       val added = repository.scanVaultTree(treeUri)
       checkStorageAccess()
       loadingFlagsFlow.update { it.copy(isScanning = false) }
-      showMessage("Vault 폴더에서 ${added}곡을 스캔했습니다")
+      showMessage("폴더에서 ${added}곡을 스캔했습니다")
     }
   }
 

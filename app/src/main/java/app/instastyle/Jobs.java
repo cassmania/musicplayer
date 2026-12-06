@@ -60,12 +60,25 @@ final class Jobs {
             if ("mp4".equals(mode)) {
                 String ext = p.webm ? "webm" : "mp4";
                 File v = new File(dir, "v." + ext);
-                final float vs = p.muxed ? 1f : 0.7f;
+                final float vs = p.muxed ? 1f : 0.9f;
+                // 영상과 소리를 동시에 받는다(따로 받으면 시간이 두 배)
+                final File a = new File(dir, p.webm ? "a.webm" : "a.m4a");
+                final java.io.IOException[] aErr = new java.io.IOException[1];
+                Thread at = null;
+                if (!p.muxed) {
+                    final Core.Pick pp = p;
+                    at = new Thread(() -> {
+                        try { Core.fetch(pp.audio.getContent(), pp.audio.getDeliveryMethod(), a, stop, (d, t) -> {}); }
+                        catch (java.io.IOException e) { aErr[0] = e; }
+                    }, "dl-audio");
+                    at.start();
+                }
                 fetch(id, p.video.getContent(), p.video, v, stop, 0, vs, "영상 받는 중");
                 File out = v;
                 if (!p.muxed) {
-                    File a = new File(dir, p.webm ? "a.webm" : "a.m4a");
-                    fetch(id, p.audio.getContent(), p.audio, a, stop, 0.7f, 0.9f, "소리 받는 중");
+                    emit(id, "run", "소리 받는 중", vs, null, null);
+                    try { at.join(); } catch (InterruptedException e) { throw new java.io.IOException("멈춤"); }
+                    if (aErr[0] != null) throw aErr[0];
                     out = new File(dir, "out." + ext);
                     Media.mux(v, a, out, p.webm, stop, f -> emit(id, "run", "합치는 중", 0.9f + f * 0.1f, null, null));
                 }

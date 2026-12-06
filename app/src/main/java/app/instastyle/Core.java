@@ -243,37 +243,95 @@ final class Core {
         return Net.UA;
     }
 
-    /** 10MB씩 나눠 받는다(한 번에 받으면 유튜브가 속도를 낮춘다). HLS 면 조각을 이어 붙인다. */
+    /** 4MB 조각으로 나눠 4개 연결로 동시에 받는다(한 연결로 크게 받으면 유튜브가 속도를 낮춘다). HLS 면 조각을 이어 붙인다. */
     static void fetch(String url, DeliveryMethod how, File out, AtomicBoolean stop, Progress cb) throws IOException {
         if (how == DeliveryMethod.HLS) { fetchHls(url, out, stop, cb); return; }
-        final long CHUNK = 10L << 20;
-        long done = 0, total = -1;
-        try (OutputStream o = new FileOutputStream(out)) {
-            while (total < 0 || done < total) {
-                if (stop.get()) throw new IOException("멈춤");
-                HttpURLConnection c = open(url);
-                c.setRequestProperty("Range", "bytes=" + done + "-" + (done + CHUNK - 1));
-                int code = c.getResponseCode();
-                if (code != 206 && code != 200) throw new IOException("받기 실패 HTTP " + code);
-                String cr = c.getHeaderField("Content-Range");
-                if (code == 200) total = c.getContentLengthLong();
-                else if (cr != null && cr.contains("/") && !cr.endsWith("*")) total = Long.parseLong(cr.substring(cr.lastIndexOf('/') + 1));
-                long got = 0;
-                try (InputStream in = c.getInputStream()) {
+        final long PIECE = 4L << 20;
+        // 첫 조각으로 전체 크기를 알아낸다
+        long total = -1;
+        final java.io.ByteArrayOutputStream first = new java.io.ByteArrayOutputStream((int) PIECE);
+        HttpURLConnection c = open(url);
+        c.setRequestProperty("Range", "bytes=0-" + (PIECE - 1));
+        int code = c.getResponseCode();
+        if (code != 206 && code != 200) { c.disconnect(); throw new IOException("받기 실패 HTTP " + code); }
+        String cr = c.getHeaderField("Content-Range");
+        if (code == 200) total = c.getContentLengthLong();
+        else if (cr != null && cr.contains("/") && !cr.endsWith("*")) total = Long.parseLong(cr.substring(cr.lastIndexOf('/') + 1));
+        if (code == 200 || total < 0) {
+            // 나눠 받기를 못 하는 서버: 한 번에 끝까지
+            try (OutputStream o = new java.io.BufferedOutputStream(new FileOutputStream(out), 1 << 16); InputStream in = c.getInputStream()) {
+                byte[] buf = new byte[65536];
+                long done = 0;
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    if (stop.get()) throw new IOException("멈춤");
+                    o.write(buf, 0, n);
+                    done += n;
+                    cb.at(done, total);
+                }
+                if (done == 0) throw new IOException("받은 내용이 없습니다");
+            } finally { c.disconnect(); }
+            return;
+        }
+        try (InputStream in = c.getInputStream()) {
+            byte[] buf = new byte[65536];
+            for (int n; (n = in.read(buf)) > 0; ) { if (stop.get()) throw new IOException("멈춤"); first.write(buf, 0, n); }
+        } finally { c.disconnect(); }
+        final long size = total;
+        final java.util.concurrent.atomic.AtomicLong done = new java.util.concurrent.atomic.AtomicLong(first.size());
+        final java.util.concurrent.atomic.AtomicLong next = new java.util.concurrent.atomic.AtomicLong(first.size());
+        final IOException[] err = new IOException[1];
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(out, "rw")) {
+            raf.setLength(size);
+            raf.write(first.toByteArray());
+            cb.at(done.get(), size);
+            int workers = (int) Math.min(4, Math.max(1, (size - first.size() + PIECE - 1) / PIECE));
+            Thread[] ts = new Thread[workers];
+            for (int w = 0; w < workers; w++) {
+                ts[w] = new Thread(() -> {
                     byte[] buf = new byte[65536];
-                    for (int n; (n = in.read(buf)) > 0; ) {
-                        if (stop.get()) throw new IOException("멈춤");
-                        o.write(buf, 0, n);
-                        got += n;
-                        done += n;
-                        cb.at(done, total);
+                    while (true) {
+                        synchronized (err) { if (err[0] != null) return; }
+                        long from = next.getAndAdd(PIECE);
+                        if (from >= size) return;
+                        long to = Math.min(size, from + PIECE) - 1;
+                        IOException last = null;
+                        for (int attempt = 0; attempt < 3; attempt++) {
+                            long pos = from;
+                            try {
+                                if (stop.get()) throw new IOException("멈춤");
+                                HttpURLConnection p = open(url);
+                                p.setRequestProperty("Range", "bytes=" + from + "-" + to);
+                                int pc = p.getResponseCode();
+                                if (pc != 206) { p.disconnect(); throw new IOException("받기 실패 HTTP " + pc); }
+                                try (InputStream in = p.getInputStream()) {
+                                    for (int n; (n = in.read(buf)) > 0 && pos <= to; ) {
+                                        if (stop.get()) throw new IOException("멈춤");
+                                        int k = (int) Math.min(n, to - pos + 1);
+                                        synchronized (raf) { raf.seek(pos); raf.write(buf, 0, k); }
+                                        pos += k;
+                                        cb.at(done.addAndGet(k), size);
+                                    }
+                                } finally { p.disconnect(); }
+                                if (pos <= to) throw new IOException("조각이 덜 왔습니다");
+                                last = null;
+                                break;
+                            } catch (IOException e) {
+                                done.addAndGet(-(pos - from));   // 다시 받으니 진행률에서 뺀다
+                                last = e;
+                                if (stop.get()) break;
+                            }
+                        }
+                        if (last != null) { synchronized (err) { if (err[0] == null) err[0] = last; } return; }
                     }
-                } finally { c.disconnect(); }
-                if (code == 200 || got == 0) break;
-                if (total < 0 && got < CHUNK) break;
+                }, "dl-piece-" + w);
+                ts[w].start();
+            }
+            for (Thread t : ts) {
+                try { t.join(); } catch (InterruptedException e) { stop.set(true); throw new IOException("멈춤"); }
             }
         }
-        if (done == 0) throw new IOException("받은 내용이 없습니다");
+        if (stop.get()) throw new IOException("멈춤");
+        if (err[0] != null) throw err[0];
     }
 
     private static HttpURLConnection open(String url) throws IOException {

@@ -232,7 +232,7 @@ fun SettingsScreen(
         SettingsActionRow(
           icon = Icons.Rounded.Radar,
           title = if (isEn) "Music Scan" else "음악 스캔",
-          subtitle = if (isEn) "Scan device MP3s or Vault folders" else "기기 MP3 및 Vault 폴더 스캔",
+          subtitle = if (isEn) "Scan device MP3s or folders" else "기기 MP3 및 폴더 스캔",
           onClick = onOpenMusicScan,
           modifier = Modifier.testTag("settings_music_scan"),
         )

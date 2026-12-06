@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+
 import kotlinx.coroutines.launch
 import android.net.Uri
 import androidx.annotation.OptIn
@@ -384,12 +385,15 @@ fun MusicScanDialog(
   onScanMediaStore: () -> Unit,
   onPickVaultFolder: () -> Unit,
   onPickMp3Files: () -> Unit,
+  onOpenDownloader: (String) -> Unit = {},
 ) {
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("음악 스캔 (Vault & 기기)") },
+    title = { Text("음악 가져오기") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        // 유튜브 MP3·MP4 다운로더를 폴더 스캔·파일 추가보다 맨 앞에
+        com.example.download.DownloadHomeBar(onSearch = onOpenDownloader, modifier = Modifier.testTag("scan_dialog_downloader"))
         Row(
           modifier = Modifier.fillMaxWidth().clip(SquircleShapeMedium).background(Color.White.copy(alpha = 0.08f)).clickable { onPickVaultFolder(); onDismiss() }.padding(14.dp),
           verticalAlignment = Alignment.CenterVertically,
@@ -397,8 +401,8 @@ fun MusicScanDialog(
         ) {
           Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, tint = LocalMacAmpSkin.current.accent)
           Column {
-            Text("Vault 음악 폴더 스캔 (무권한)", fontWeight = FontWeight.SemiBold)
-            Text("옵시디언처럼 선택한 폴더만 안전하게 스캔", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Text("폴더 스캔", fontWeight = FontWeight.SemiBold)
+            Text("고른 폴더(하위 폴더 포함)의 음악만 가져오기", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
           }
         }
         Row(

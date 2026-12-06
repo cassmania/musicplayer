@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -145,6 +146,8 @@ fun CollectionDetailScreen(
   onAddToPlaylist: (playlistId: Long, ids: List<String>) -> Unit = { _, _ -> },
   // 이 목록에서 빼고 다른 목록에 넣기(재생목록 화면에서만)
   onMoveToPlaylist: ((playlistId: Long, ids: List<String>) -> Unit)? = null,
+  // 저장공간에서 음악 파일 자체를 지우기(확인 창을 거친다)
+  onDeleteFiles: ((List<String>) -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val skin = LocalMacAmpSkin.current
@@ -190,6 +193,27 @@ fun CollectionDetailScreen(
         }
       },
       confirmButton = { TextButton(onClick = { playlistPick = null }) { Text(if (isEn) "Cancel" else "취소") } },
+    )
+  }
+  var fileDeleteIds by remember { mutableStateOf<List<String>?>(null) }
+  fileDeleteIds?.let { ids ->
+    AlertDialog(
+      onDismissRequest = { fileDeleteIds = null },
+      title = { Text(if (isEn) "Delete ${ids.size} file(s) from storage?" else "${ids.size}곡 파일을 저장공간에서 지울까요?") },
+      text = {
+        Text(
+          if (isEn) "The music files are deleted from the phone and removed from every playlist. This cannot be undone."
+          else "휴대폰 저장공간에서 음악 파일을 지우고 모든 재생목록에서도 뺍니다. 되돌릴 수 없습니다.",
+        )
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          onDeleteFiles?.invoke(ids)
+          fileDeleteIds = null
+          selectedTrackIds = emptySet()
+        }) { Text(if (isEn) "Delete file" else "파일 삭제", color = Color(0xFFFF5A5F)) }
+      },
+      dismissButton = { TextButton(onClick = { fileDeleteIds = null }) { Text(if (isEn) "Cancel" else "취소") } },
     )
   }
   var showAutoTagDialog by remember { mutableStateOf(false) }
@@ -904,6 +928,7 @@ fun CollectionDetailScreen(
               // 줄의 연필 단추: 이 곡의 태그 정보를 바로 수정(여러 곡 선택은 위쪽 '선택·삭제')
               onEnterSelectForTrack = { tagEditTrack = track },
               onMenuDelete = { onDeleteSelectedTracks(listOf(track.id)) },
+              onMenuDeleteFile = if (onDeleteFiles != null) ({ fileDeleteIds = listOf(track.id) }) else null,
               onMenuToTop = { onMoveSelectedToEdge(setOf(track.id), true) },
               onMenuToBottom = { onMoveSelectedToEdge(setOf(track.id), false) },
               onMenuAddTo = if (playlistTargets.isNotEmpty()) ({ playlistPick = listOf(track.id) to false }) else null,
@@ -943,6 +968,12 @@ fun CollectionDetailScreen(
         }
       }
     }
+    // 곡이 많을 때 맨 위·맨 아래로 바로 가기
+    com.example.ui.components.ScrollJumpButtons(
+      listState = listState,
+      isEn = isEn,
+      modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = if (isSelectionMode) 200.dp else 28.dp),
+    )
     // 선택 단추 줄: 화면 아래에 고정(목록을 내려도 보인다)
     if (isSelectionMode && canDeleteTracks) {
       Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
@@ -973,7 +1004,9 @@ fun CollectionDetailScreen(
           val hasSelected = selectedTrackIds.isNotEmpty()
           SelectionActionChip(
             icon = Icons.Rounded.DeleteOutline,
-            label = if (isEn) "Delete (${selectedTrackIds.size})" else "삭제 (${selectedTrackIds.size})",
+            label =
+              if (isReorderable) (if (isEn) "Remove from list (${selectedTrackIds.size})" else "목록에서만 빼기 (${selectedTrackIds.size})")
+              else (if (isEn) "Delete (${selectedTrackIds.size})" else "삭제 (${selectedTrackIds.size})"),
             enabled = hasSelected,
             containerColor = if (hasSelected) Color(0xFFD9383A) else Color.White.copy(alpha = 0.06f),
             contentColor = if (hasSelected) Color.White else TextSecondary,
@@ -986,6 +1019,17 @@ fun CollectionDetailScreen(
             },
             modifier = Modifier.testTag("collection_delete_selected_button"),
           )
+          if (onDeleteFiles != null) {
+            SelectionActionChip(
+              icon = Icons.Rounded.DeleteForever,
+              label = if (isEn) "Delete files" else "파일 삭제",
+              enabled = hasSelected,
+              containerColor = if (hasSelected) Color(0xFF8E1F22) else Color.White.copy(alpha = 0.06f),
+              contentColor = if (hasSelected) Color.White else TextSecondary,
+              onClick = { if (hasSelected) fileDeleteIds = selectedTrackIds.toList() },
+              modifier = Modifier.testTag("collection_delete_files_button"),
+            )
+          }
           SelectionActionChip(
             icon = Icons.Rounded.Edit,
             label = if (isEn) "Edit Tags" else "태그 수정",
@@ -1252,6 +1296,7 @@ private fun ReorderableCollectionTrackRow(
   onMoveDown: () -> Unit,
   dragHandleModifier: Modifier,
   onMenuDelete: () -> Unit = {},
+  onMenuDeleteFile: (() -> Unit)? = null,
   onMenuToTop: () -> Unit = {},
   onMenuToBottom: () -> Unit = {},
   onMenuAddTo: (() -> Unit)? = null,
@@ -1395,7 +1440,8 @@ private fun ReorderableCollectionTrackRow(
           entry(if (isEn) "Move down" else "아래로 한 칸", Icons.Rounded.KeyboardArrowDown, action = onMoveDown)
           entry(if (isEn) "Move to bottom" else "맨 아래로 이동", Icons.Rounded.VerticalAlignBottom, action = onMenuToBottom)
         }
-        entry(if (isEn) "Remove from list" else "이 목록에서 삭제", Icons.Rounded.DeleteOutline, Color(0xFFFF5A5F), action = onMenuDelete)
+        entry(if (isEn) "Remove from this list only" else "이 목록에서만 빼기 (파일은 그대로)", Icons.Rounded.DeleteOutline, Color(0xFFFF5A5F), action = onMenuDelete)
+        onMenuDeleteFile?.let { entry(if (isEn) "Delete file from storage" else "저장공간에서 파일 삭제", Icons.Rounded.DeleteForever, Color(0xFFFF5A5F), action = it) }
       }
     }
   }

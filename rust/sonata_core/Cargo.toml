@@ -10,6 +10,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 jni = "0.21"
+# 다운로더 MP3 변환: 네이티브 LAME(자바 jump3r 보다 훨씬 빠름)
+mp3lame-encoder = "0.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
@@ -18,3 +20,7 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+
+# mp3lame-sys 는 윈도에서 빌드할 때 MSVC 용 config 를 써서 안드로이드(clang) 교차 빌드가 깨진다 → 정수형 정의만 고친 사본
+[patch.crates-io]
+mp3lame-sys = { path = "../vendor/mp3lame-sys" }

@@ -170,6 +170,16 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
       treeUri?.let { vm.scanVaultFolder(it) }
     }
 
+  // 저장공간 파일 삭제에 시스템 확인 창이 필요할 때
+  val deleteConfirmLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+      vm.onDeleteConfirmed(res.resultCode == android.app.Activity.RESULT_OK)
+    }
+  val pendingDelete by vm.deleteConfirm.collectAsState()
+  LaunchedEffect(pendingDelete) {
+    pendingDelete?.let { deleteConfirmLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(it.sender).build()) }
+  }
+
   val dlCtx = androidx.compose.ui.platform.LocalContext.current
   LaunchedEffect(vm) {
     com.example.download.DlHub.init(dlCtx)
@@ -198,7 +208,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
       if (granted) {
         vm.scanDeviceMediaStore()
       } else {
-        vm.showMessage("오디오 권한이 거부되어 Vault 폴더 스캔으로 진행할 수 있습니다")
+        vm.showMessage("오디오 권한이 거부되어 폴더 스캔으로 진행할 수 있습니다")
       }
     }
 
@@ -516,6 +526,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onClearTrackSelection = vm::clearTrackSelection,
                   onDeleteSelectedTracks = vm::deleteSelectedLibraryTracks,
                   onDeleteSingleTrack = { trackId -> vm.deleteLibraryTracks(listOf(trackId)) },
+                  onDeleteTrackFile = { trackId -> vm.deleteTrackFiles(listOf(trackId)) },
                   onOpenAiCoverStudio = { trackId ->
                     navController.navigate(RouteAiCoverStudio(trackId))
                   },
@@ -596,6 +607,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onAddLibraryTracks = { ids ->
                     matchedPlaylist?.let { vm.addTracksToPlaylist(it.id, ids) }
                   },
+                  onDeleteFiles = { ids -> vm.deleteTrackFiles(ids) },
                   onDeleteSelectedTracks = { ids ->
                     when {
                       matchedPlaylist != null -> vm.removeTracksFromPlaylist(matchedPlaylist.id, ids)
@@ -859,6 +871,10 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
       onDismiss = { showScanDialog = false },
       onScanMediaStore = { triggerMediaStoreScan() },
       onPickVaultFolder = { pickVaultFolderLauncher.launch(null) },
+      onOpenDownloader = { q ->
+        showScanDialog = false
+        navController.navigate(RouteDownloader(q))
+      },
       onPickMp3Files = {
         pendingTargetPlaylistId = null
         pickAudioFilesLauncher.launch(arrayOf("audio/*"))
