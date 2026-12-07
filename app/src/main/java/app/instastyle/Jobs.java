@@ -112,7 +112,7 @@ final class Jobs {
             emit(id, "done", p.video != null ? "완료 · " + p.video.getResolution() : "완료", 1, u.toString(), mime);
         } catch (Throwable e) {
             if (stop.get()) emit(id, "stop", "멈춤", 0, null, null);
-            else emit(id, "error", msg(e), 0, null, null);
+            else { android.util.Log.w("Dl", "받기 실패 " + j.getString("url", ""), e); emit(id, "error", msg(e), 0, null, null); }
         } finally {
             del(dir);
             STOP.remove(id);

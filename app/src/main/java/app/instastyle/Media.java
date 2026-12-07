@@ -114,7 +114,7 @@ final class Media {
             dec.release();
             ex.release();
         }
-        if (enc == null) throw new IOException("소리를 풀지 못했습니다");
+        if (!natTried) throw new IOException("소리를 풀지 못했습니다");   // 네이티브·jump3r 어느 쪽이든 한 번도 못 받았을 때만
     }
 
     /** 5.1 같은 여러 채널은 앞 두 채널만 남긴다(16비트). 남은 길이를 돌려준다 */

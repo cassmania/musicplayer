@@ -161,11 +161,14 @@ fun DownloadScreen(
         st.items.forEach { r ->
           val ex = if (r.isPlaylist) st.expanded[r.url] else null
           item(key = r.url) {
-            val job = st.jobs.firstOrNull { it.url == r.url && it.st != "error" && it.st != "stop" }
-            ResultRow(
-              r, job, st.mode, accent, expanded = ex != null,
-              onGet = { request(r) }, onCancel = { job?.let { DlHub.cancel(it.id) } }, onToggle = { DlHub.toggleExpand(r) },
-            )
+            val job = st.jobs.firstOrNull { it.url == r.url && it.mode == st.mode && it.st != "error" && it.st != "stop" }
+            Column {
+              ResultRow(
+                r, job, st.mode, accent, expanded = ex != null,
+                onGet = { request(r) }, onCancel = { job?.let { DlHub.cancel(it.id) } }, onToggle = { DlHub.toggleExpand(r) },
+              )
+              JobError(st.jobs, r.url, st.mode)
+            }
           }
           if (ex != null) {
             when {
@@ -186,11 +189,14 @@ fun DownloadScreen(
                   }
                 }
                 items(ex.tracks, key = { "${r.url}|${it.url}" }) { t ->
-                  val job = st.jobs.firstOrNull { it.url == t.url && it.st != "error" && it.st != "stop" }
-                  ResultRow(
-                    t, job, st.mode, accent, modifier = Modifier.padding(start = 24.dp),
-                    onGet = { request(t) }, onCancel = { job?.let { DlHub.cancel(it.id) } },
-                  )
+                  val job = st.jobs.firstOrNull { it.url == t.url && it.mode == st.mode && it.st != "error" && it.st != "stop" }
+                  Column {
+                    ResultRow(
+                      t, job, st.mode, accent, modifier = Modifier.padding(start = 24.dp),
+                      onGet = { request(t) }, onCancel = { job?.let { DlHub.cancel(it.id) } },
+                    )
+                    JobError(st.jobs, t.url, st.mode)
+                  }
                 }
               }
             }
@@ -200,6 +206,14 @@ fun DownloadScreen(
       }
     }
   }
+}
+
+/** 가장 최근 받기가 실패했으면 그 이유를 줄 아래에 보여 준다(전엔 실패가 조용히 사라짐). */
+@Composable
+private fun JobError(jobs: List<DlJob>, url: String, mode: String) {
+  val last = jobs.firstOrNull { it.url == url && it.mode == mode } ?: return
+  if (last.st != "error") return
+  Text("받기 실패: " + last.msg, color = Color(0xFFFF6B6B), fontSize = 12.sp, modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp))
 }
 
 @Composable
