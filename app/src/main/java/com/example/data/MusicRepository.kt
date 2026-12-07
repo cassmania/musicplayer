@@ -541,11 +541,13 @@ class MusicRepository(
       val dupe = DuplicateGuard(trackDao.getAllTracksSnapshot())
       existingIds.forEach(dupe::seen)
       val toAddIds = trackIds.distinct().filter { it !in existingIds && dupe.accept(it) }
+      // 이미 들어 있는 곡을 다시 넣으면 맨 위로 올린다(전엔 아무 변화가 없어 '추가가 안 된다'로 보였음)
+      val toTop = trackIds.distinct().filter { it in existingIds || it in toAddIds }
       // 새로 넣는 곡은 맨 위에(넣은 순서 그대로) 온다: 지금 가장 작은 순번보다 앞 번호를 준다
-      var nextSortOrder = (existingRefs.minOfOrNull { it.sortOrder } ?: 0) - toAddIds.size
-      if (toAddIds.isNotEmpty()) {
+      var nextSortOrder = (existingRefs.minOfOrNull { it.sortOrder } ?: 0) - toTop.size
+      if (toTop.isNotEmpty()) {
         val refs =
-          toAddIds.map { trackId ->
+          toTop.map { trackId ->
             PlaylistTrackCrossRef(
               playlistId = playlistId,
               trackId = trackId,
@@ -580,8 +582,10 @@ class MusicRepository(
   suspend fun reorderPlaylistTracks(playlistId: Long, orderedTrackIds: List<String>) =
     withContext(Dispatchers.IO) {
       val cleanIds = orderedTrackIds.distinct()
+      // 순서를 정한 뒤에 들어온 곡(순서 목록에 없는 곡)은 지우지 않고 맨 위에 남긴다
+      val missing = libraryDao.getPlaylistRefsSnapshot(playlistId).sortedBy { it.sortOrder }.map { it.trackId }.filter { it !in cleanIds }
       val refs =
-        cleanIds.mapIndexed { index, trackId ->
+        (missing + cleanIds).mapIndexed { index, trackId ->
           PlaylistTrackCrossRef(
             playlistId = playlistId,
             trackId = trackId,

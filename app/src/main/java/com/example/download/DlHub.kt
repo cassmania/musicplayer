@@ -136,6 +136,7 @@ object DlHub {
   /** 곡 하나 받기. 같은 주소·같은 형식이 이미 받는 중이거나 받았으면 건너뛴다. */
   fun get(item: DlItem, mode: String = _state.value.mode) {
     val c = appCtx ?: return
+    if (item.src == "sc" && mode != "mp3") { get(item, "mp3"); return }   // 사운드클라우드는 영상이 없다
     if (item.isPlaylist) { getAll(item, mode); return }
     if (_state.value.jobs.any { it.url == item.url && it.mode == mode && it.st != "error" && it.st != "stop" }) return
     val id = "j" + System.currentTimeMillis().toString(36) + (0..9999).random().toString(36)

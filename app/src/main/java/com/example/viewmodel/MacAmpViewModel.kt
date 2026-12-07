@@ -1434,9 +1434,21 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun addTrackToPlaylist(playlistId: Long, trackId: String) {
+    val pl = uiState.value.playlists.firstOrNull { it.id == playlistId }
+    val already = pl?.trackIds?.contains(trackId) == true
+    val name = pl?.name ?: ""
+    val isEn = uiState.value.settings.language == LanguageMode.EN
     viewModelScope.launch {
-      repository.addTrackToPlaylist(playlistId, trackId)
-      showMessage("재생목록에 추가했습니다")
+      // 순서 바꾸기가 아직 저장 전이면 그 순서가 새 곡을 밀어내지 않게 화면 순서를 DB 기준으로 되돌린다
+      optimisticPlaylistOrderFlow.update { it - playlistId }
+      val added = repository.addTracksToPlaylist(playlistId, listOf(trackId))
+      showMessage(
+        when {
+          added > 0 -> if (isEn) "Added to $name" else "'$name'에 추가했습니다"
+          already -> if (isEn) "Already in $name, moved to top" else "이미 '$name'에 있는 곡이라 맨 위로 올렸습니다"
+          else -> if (isEn) "Same song is already in $name" else "같은 곡(다른 파일)이 이미 '$name'에 있습니다"
+        },
+      )
     }
   }
 
@@ -1444,6 +1456,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     if (trackIds.isEmpty()) return
     val isEn = uiState.value.settings.language == LanguageMode.EN
     viewModelScope.launch {
+      optimisticPlaylistOrderFlow.update { it - playlistId }
       val added = repository.addTracksToPlaylist(playlistId, trackIds)
       val folderName = uiState.value.playlists.firstOrNull { it.id == playlistId }?.name ?: ""
       showMessage(

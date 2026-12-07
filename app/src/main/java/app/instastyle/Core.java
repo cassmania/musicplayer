@@ -348,10 +348,17 @@ final class Core {
         String text;
         try (InputStream in = c.getInputStream()) { text = new String(Net.readAll(in), "UTF-8"); }
         URL base = new URL(url);
+        boolean master = text.contains("#EXT-X-STREAM-INF");
         for (String line : text.split("\n")) {
             line = line.trim();
-            if (!line.isEmpty() && !line.startsWith("#")) segs.add(new URL(base, line).toString());
+            // fMP4 HLS(사운드클라우드 AAC 등)는 머리 조각(EXT-X-MAP)을 맨 앞에 붙여야 풀 수 있다
+            if (line.startsWith("#EXT-X-MAP:")) {
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
+                if (m.find() && segs.isEmpty()) segs.add(new URL(base, m.group(1)).toString());
+            } else if (!line.isEmpty() && !line.startsWith("#")) segs.add(new URL(base, line).toString());
         }
+        // 여러 화질 목록이면 첫 목록으로 들어간다
+        if (master && !segs.isEmpty()) { fetchHls(segs.get(0), out, stop, cb); return; }
         if (segs.isEmpty()) throw new IOException("HLS 조각이 없습니다");
         long done = 0;
         try (OutputStream o = new FileOutputStream(out)) {

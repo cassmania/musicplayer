@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,9 +108,14 @@ fun DownloadScreen(
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 16.dp)) {
       SearchField(q, onChange = { q = it }, onGo = { DlHub.search(q) })
       Spacer(Modifier.size(10.dp))
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()),
+      ) {
         Chip("음원", st.src == "ytm", accent) { DlHub.setSrc("ytm"); if (q.isNotBlank()) DlHub.search(q) }
         Chip("영상", st.src == "yt", accent) { DlHub.setSrc("yt"); if (q.isNotBlank()) DlHub.search(q) }
+        // 사운드클라우드는 소리만 있다 → 고르면 MP3 로
+        Chip("사운드클라우드", st.src == "sc", accent) { DlHub.setSrc("sc"); DlHub.setMode("mp3"); if (q.isNotBlank()) DlHub.search(q) }
         Spacer(Modifier.width(6.dp))
         Chip("MP3", st.mode == "mp3", accent) { DlHub.setMode("mp3") }
         Chip("MP4", st.mode == "mp4", accent) { DlHub.setMode("mp4") }
@@ -321,12 +327,14 @@ private val ListColor = Color(0xFF8E6CEF)    // 앨범·재생목록
 private fun kindLabel(item: DlItem) = when {
   item.isPlaylist -> if (item.src == "ytm") "앨범" else "재생목록"
   item.src == "yt" -> "영상"
+  item.src == "sc" -> "SoundCloud"
   else -> "음원"
 }
 
 private fun kindColor(item: DlItem) = when {
   item.isPlaylist -> ListColor
   item.src == "yt" -> VideoColor
+  item.src == "sc" -> Color(0xFFFF5500)   // 사운드클라우드 주황
   else -> AudioColor
 }
 
