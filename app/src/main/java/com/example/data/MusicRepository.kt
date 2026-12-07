@@ -790,7 +790,7 @@ class MusicRepository(
                 DocumentsContract.deleteDocument(context.contentResolver, uri)
               else -> context.contentResolver.delete(uri, null, null) > 0
             }
-          }.getOrDefault(false)
+          }.getOrElse { it is java.io.FileNotFoundException || isGone(uri) }   // 이미 없는 파일은 지운 것으로 본다(보관함에서 빠지게)
         if (ok) {
           deleted += id
           continue
@@ -802,6 +802,12 @@ class MusicRepository(
       if (deleted.isNotEmpty()) deleteLibraryTracks(deleted)
       FileDeleteResult(deleted, confirm, failed)
     }
+
+  /** 파일이 저장공간에서 이미 사라졌는지(다른 앱·PC에서 지움). 권한 문제로 못 읽는 것과 구분한다. */
+  private fun isGone(uri: Uri): Boolean =
+    runCatching {
+      context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { !it.moveToFirst() } ?: true
+    }.getOrElse { it is java.io.FileNotFoundException || it is IllegalArgumentException }
 
   private fun findMediaStoreUri(doc: Uri): Uri? =
     runCatching {
