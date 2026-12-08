@@ -170,13 +170,15 @@ class LyricsRepository(
       }
 
       try {
-        val matched =
-          queryLrcLibGet(
+        val found =
+          findLyrics(
             title = queryTitle,
             artist = queryArtist,
             album = if (isCustomQuery) null else track.album,
             durationMs = if (isCustomQuery) 0L else track.durationMs,
-          ) ?: queryLrcLibSearch(title = queryTitle, artist = queryArtist)
+          )
+        val matched = found?.first
+        val sourceName = found?.second ?: "LRCLIB"
 
         if (matched == null) {
           if (!isCustomQuery) {
@@ -210,7 +212,7 @@ class LyricsRepository(
             syncedLyrics = matched.syncedLyrics?.takeIf { it.isNotBlank() },
             plainLyrics = matched.plainLyrics?.takeIf { it.isNotBlank() },
             isInstrumental = matched.instrumental,
-            sourceLabel = "LRCLIB",
+            sourceLabel = sourceName,
             fetchedAt = System.currentTimeMillis(),
           )
         db.lyricsDao().upsertLyrics(entity)
@@ -344,7 +346,7 @@ class LyricsRepository(
     }
   }
 
-  private fun queryLrcLibSearch(title: String, artist: String): LrcLibTrackDto? {
+  private fun queryLrcLibSearch(title: String, artist: String, durationMs: Long = 0L): LrcLibTrackDto? {
     val urlBuilder =
       "https://lrclib.net/api/search"
         .toHttpUrl()
@@ -371,11 +373,149 @@ class LyricsRepository(
       val body = response.body?.string().orEmpty()
       if (body.isBlank()) return null
       val results = json.decodeFromString<List<LrcLibTrackDto>>(body)
-      return results.firstOrNull { !it.syncedLyrics.isNullOrBlank() }
-        ?: results.firstOrNull { !it.plainLyrics.isNullOrBlank() }
-        ?: results.firstOrNull { it.instrumental }
+      return bestLrcLib(results, title, durationMs)
     }
   }
+
+  // ---- 검색 보강: 제목·가수 정리 → 여러 말투로 LRCLIB → 못 찾으면 NetEase(한국 곡 가사 많음) ----
+
+  private fun norm(s: String): String = s.lowercase().filter { it.isLetterOrDigit() }
+
+  private val bracketRegex = Regex("""\s*[(\[（【].*?[)\]）】]""")
+
+  /** (제목, 가수) 후보들: 원본 → 정리본 → 괄호(버전·가사 표시) 뺀 것 → 가수 없이 */
+  private fun queryVariants(title: String, artist: String): List<Pair<String, String>> {
+    val cleanArtistBase =
+      artist.replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "").replace(Regex("""\s*(VEVO|Official)$""", RegexOption.IGNORE_CASE), "").trim()
+    val cleanArtist = if (cleanArtistBase.equals("Unknown Artist", true) || cleanArtistBase.equals("<unknown>", true)) "" else cleanArtistBase
+    val (extraArtist, cleaned) = com.example.data.AutoTag.cleanTitle(title)
+    val noBracket = bracketRegex.replace(cleaned, "").trim().ifEmpty { cleaned }
+    val a = cleanArtist.ifEmpty { extraArtist.orEmpty() }
+    val aAlias = com.example.data.AutoTag.latinAlias(a)
+    val aPlain = bracketRegex.replace(a, "").trim()
+    return buildList {
+      add(title.trim() to artist.trim())
+      add(cleaned to a)
+      add(noBracket to a)
+      if (aPlain.isNotEmpty() && aPlain != a) add(noBracket to aPlain)
+      if (aAlias != null) add(noBracket to aAlias)
+      add(noBracket to "")
+    }.filter { it.first.isNotBlank() }.distinct()
+  }
+
+  private fun titleMatches(candidate: String, wanted: String): Boolean {
+    val c = norm(candidate)
+    val w = norm(wanted)
+    return w.isNotEmpty() && c.isNotEmpty() && (c.contains(w) || w.contains(c))
+  }
+
+  private fun findLyrics(title: String, artist: String, album: String?, durationMs: Long): Pair<LrcLibTrackDto, String>? {
+    val variants = queryVariants(title, artist)
+    var netErr: IOException? = null
+    // 1) LRCLIB 정확 조회 → 검색
+    for ((t, a) in variants) {
+      runCatching { queryLrcLibGet(t, a, if (t == title.trim()) album else null, if (t == title.trim()) durationMs else 0L) }.getOrNull()
+        ?.let { return it to "LRCLIB" }
+    }
+    for ((t, a) in variants) {
+      try {
+        queryLrcLibSearch(t, a, durationMs)?.let { return it to "LRCLIB" }
+      } catch (io: IOException) {
+        netErr = io
+      }
+      // 가수·제목을 한 검색어로
+      val q = listOf(a, t).filter { it.isNotBlank() }.joinToString(" ")
+      if (a.isNotBlank()) {
+        runCatching { queryLrcLibQ(q, t, durationMs) }.getOrNull()?.let { return it to "LRCLIB" }
+      }
+    }
+    // 2) NetEase
+    for ((t, a) in variants) {
+      val q = listOf(a, t).filter { it.isNotBlank() }.joinToString(" ")
+      try {
+        queryNetEase(q, t, a, durationMs)?.let { return it to "NetEase" }
+      } catch (io: IOException) {
+        netErr = io
+      }
+    }
+    if (netErr != null) throw netErr
+    return null
+  }
+
+  private fun queryLrcLibQ(q: String, wantedTitle: String, durationMs: Long): LrcLibTrackDto? {
+    val url = "https://lrclib.net/api/search".toHttpUrl().newBuilder().addQueryParameter("q", q).build()
+    val request = Request.Builder().url(url).header("User-Agent", LRC_UA).build()
+    httpClient.newCall(request).execute().use { r ->
+      if (!r.isSuccessful) return null
+      val results = json.decodeFromString<List<LrcLibTrackDto>>(r.body?.string().orEmpty().ifBlank { "[]" })
+      return bestLrcLib(results, wantedTitle, durationMs)
+    }
+  }
+
+  private fun bestLrcLib(results: List<LrcLibTrackDto>, wantedTitle: String, durationMs: Long): LrcLibTrackDto? {
+    val ok = results.filter { it.hasUsableContent() && titleMatches(it.trackName, wantedTitle) }
+    val sec = durationMs / 1000.0
+    fun score(d: LrcLibTrackDto): Double =
+      (if (!d.syncedLyrics.isNullOrBlank()) 0.0 else 100.0) +
+        (if (durationMs > 1000L && d.duration > 0) kotlin.math.abs(d.duration - sec).coerceAtMost(60.0) else 0.0)
+    return ok.minByOrNull(::score)
+  }
+
+  private val netEaseJunkLine = Regex("""^\[[^\]]*]\s*(作词|作曲|编曲|制作人|作詞|编辑|混音|母带|监制|录音|企划|Lyrics|Composed|Arranged|Producer)\s*[:：].*$""", RegexOption.IGNORE_CASE)
+
+  private fun queryNetEase(q: String, wantedTitle: String, wantedArtist: String, durationMs: Long): LrcLibTrackDto? {
+    val searchUrl =
+      "https://music.163.com/api/search/get".toHttpUrl().newBuilder()
+        .addQueryParameter("type", "1").addQueryParameter("limit", "8").addQueryParameter("s", q).build()
+    val req = Request.Builder().url(searchUrl).header("User-Agent", "Mozilla/5.0").header("Referer", "https://music.163.com/").build()
+    val body = httpClient.newCall(req).execute().use { r ->
+      if (!r.isSuccessful) throw IOException("NetEase HTTP ${r.code}")
+      r.body?.string().orEmpty()
+    }
+    val songs = json.parseToJsonElement(body).let { root ->
+      (root as? kotlinx.serialization.json.JsonObject)?.get("result")
+        ?.let { it as? kotlinx.serialization.json.JsonObject }?.get("songs")
+        ?.let { it as? kotlinx.serialization.json.JsonArray } ?: return null
+    }
+    val wa = norm(wantedArtist)
+    data class Cand(val id: Long, val name: String, val artist: String, val durSec: Double)
+    val cands =
+      songs.mapNotNull { el ->
+        val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+        val id = (o["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: return@mapNotNull null
+        val name = (o["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+        val art = (o["artists"] as? kotlinx.serialization.json.JsonArray)?.joinToString(" ") { a ->
+          ((a as? kotlinx.serialization.json.JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+        }.orEmpty()
+        val dur = ((o["duration"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull() ?: 0.0) / 1000.0
+        Cand(id, name, art, dur)
+      }.filter { titleMatches(it.name, wantedTitle) }
+    val sec = durationMs / 1000.0
+    fun score(c: Cand): Double =
+      (if (wa.isNotEmpty() && (norm(c.artist).contains(wa) || wa.contains(norm(c.artist)))) 0.0 else 50.0) +
+        (if (durationMs > 1000L && c.durSec > 0) kotlin.math.abs(c.durSec - sec).coerceAtMost(40.0) else 0.0) +
+        (if (norm(c.name) == norm(wantedTitle)) 0.0 else 5.0)
+    // 가수를 아는데 어떤 후보도 안 맞고 길이도 크게 다르면 다른 곡일 수 있어 버린다
+    for (c in cands.sortedBy(::score).take(3)) {
+      if (durationMs > 1000L && c.durSec > 0 && kotlin.math.abs(c.durSec - sec) > 12.0) continue
+      val lreq =
+        Request.Builder()
+          .url("https://music.163.com/api/song/lyric?os=pc&lv=-1&kv=-1&tv=-1&id=${c.id}")
+          .header("User-Agent", "Mozilla/5.0").header("Referer", "https://music.163.com/").build()
+      val lbody = httpClient.newCall(lreq).execute().use { r -> if (r.isSuccessful) r.body?.string().orEmpty() else "" }
+      val lrc =
+        ((json.parseToJsonElement(lbody.ifBlank { "{}" }) as? kotlinx.serialization.json.JsonObject)
+          ?.get("lrc") as? kotlinx.serialization.json.JsonObject)
+          ?.get("lyric")?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.content.orEmpty()
+      val cleaned = lrc.lineSequence().filterNot { netEaseJunkLine.matches(it.trim()) }.joinToString("\n").trim()
+      if (LrcParser.parseLrc(cleaned).size >= 4) {
+        return LrcLibTrackDto(trackName = c.name, artistName = c.artist, duration = c.durSec, syncedLyrics = cleaned)
+      }
+    }
+    return null
+  }
+
+  private val LRC_UA = "CoupangMusicPlayer/1.2.0 (Android Music Player)"
 
   private fun LrcLibTrackDto.hasUsableContent(): Boolean =
     !syncedLyrics.isNullOrBlank() || !plainLyrics.isNullOrBlank() || instrumental

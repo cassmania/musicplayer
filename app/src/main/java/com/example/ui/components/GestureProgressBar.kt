@@ -171,7 +171,7 @@ fun PlaybackProgressSlider(
       modifier
         .then(
           if (compact) Modifier.height(28.dp)
-          else Modifier.heightIn(min = 48.dp),
+          else Modifier.height(48.dp), // heightIn(min)이면 안쪽 Canvas(fillMaxSize)가 남은 높이를 다 먹어 아래 내용이 0 높이가 됐다
         )
         .semantics {
           contentDescription =

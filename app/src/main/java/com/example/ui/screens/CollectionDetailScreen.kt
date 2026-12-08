@@ -137,6 +137,7 @@ fun CollectionDetailScreen(
   onAddLibraryTracks: (List<String>) -> Unit = {},
   onDeleteSelectedTracks: (List<String>) -> Unit = {},
   onMoveTrack: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
+  onMoveTrackById: ((trackId: String, orderedIds: List<String>) -> Unit)? = null,
   onMoveSelected: (ids: Set<String>, up: Boolean) -> Unit = { _, _ -> },
   onSaveTags: (trackId: String, title: String, artist: String, album: String, genre: String) -> Unit = { _, _, _, _, _ -> },
   onMoveSelectedToEdge: (ids: Set<String>, top: Boolean) -> Unit = { _, _ -> },
@@ -301,13 +302,17 @@ fun CollectionDetailScreen(
 
   val latestTracks by rememberUpdatedState(filtered)
   val latestOnMoveTrack by rememberUpdatedState(onMoveTrack)
+  val latestOnMoveTrackById by rememberUpdatedState(onMoveTrackById)
 
   fun commitDrag(trackId: String) {
     val order = dragOrder
     val to = order?.indexOfFirst { it.id == trackId } ?: -1
     val from = dragFromIndex
     dragFromIndex = -1
-    if (order != null && from >= 0 && to >= 0 && from != to) latestOnMoveTrack(from, to) else dragOrder = null
+    if (order != null && from >= 0 && to >= 0 && from != to) {
+      val byId = latestOnMoveTrackById
+      if (byId != null) byId(trackId, order.map { it.id }) else latestOnMoveTrack(from, to)
+    } else dragOrder = null
   }
 
   fun tryReorderStep(trackId: String) {
@@ -838,18 +843,21 @@ fun CollectionDetailScreen(
                   scaleY = if (isDragged) 1.02f else 1f
                 }
 
+            // pointerInput 블록은 곡 id 가 같으면 다시 만들어지지 않아 idx·filtered 가 옛 값에 굳는다 → 매번 최신 값을 읽는다
+            val idxNow by rememberUpdatedState(idx)
+            val filteredNow by rememberUpdatedState(filtered)
             val longPressDragModifier =
               Modifier.pointerInput(track.id) {
                 detectDragGesturesAfterLongPress(
                   onDragStart = {
-                    dragOrder = filtered
-                    dragFromIndex = idx
+                    dragOrder = filteredNow
+                    dragFromIndex = idxNow
                     draggedTrackId = track.id
                     dragOffsetY = 0f
                     autoScrollSpeedPx = 0f
                     listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == track.id }?.let { info ->
                       fingerCenter = info.offset + info.size / 2f
-                      indexBase = info.index - idx
+                      indexBase = info.index - idxNow
                     }
                     dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.GRAB)
                   },
@@ -880,14 +888,14 @@ fun CollectionDetailScreen(
               Modifier.pointerInput(track.id) {
                 detectVerticalDragGestures(
                   onDragStart = {
-                    dragOrder = filtered
-                    dragFromIndex = idx
+                    dragOrder = filteredNow
+                    dragFromIndex = idxNow
                     draggedTrackId = track.id
                     dragOffsetY = 0f
                     autoScrollSpeedPx = 0f
                     listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == track.id }?.let { info ->
                       fingerCenter = info.offset + info.size / 2f
-                      indexBase = info.index - idx
+                      indexBase = info.index - idxNow
                     }
                     dispatchSeekHaptic(view, hapticFeedback, SeekHapticCue.GRAB)
                   },

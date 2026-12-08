@@ -1505,6 +1505,17 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     applyPlaylistOrder(playlistId, newIds, listOf(fromIndex to toIndex))
   }
 
+  /** 화면에 보이는 순서(곡 id 목록)로 재생목록을 저장한다. 화면 번호와 저장 번호가 달라도(없어진 곡 등) 어긋나지 않는다. */
+  fun movePlaylistTrackById(playlistId: Long, trackId: String, orderedIds: List<String>) {
+    val playlist = uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return
+    val cur = playlist.trackIds
+    val newIds = orderedIds.distinct().filter { it in cur } + cur.filter { it !in orderedIds }
+    if (newIds == cur) return
+    val from = cur.indexOf(trackId)
+    val to = newIds.indexOf(trackId)
+    applyPlaylistOrder(playlistId, newIds, if (from >= 0 && to >= 0 && from != to) listOf(from to to) else emptyList())
+  }
+
   /** 선택한 곡들을 한 칸 위(up) 또는 아래로 옮긴다. 맨 끝에 닿은 곡은 그대로 둔다. */
   fun movePlaylistTracksStep(playlistId: Long, selectedIds: Set<String>, up: Boolean) {
     val playlist = uiState.value.playlists.firstOrNull { it.id == playlistId } ?: return

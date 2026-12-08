@@ -618,6 +618,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onMoveTrack = { fromIdx, toIdx ->
                     matchedPlaylist?.let { vm.movePlaylistTrack(it.id, fromIdx, toIdx) }
                   },
+                  onMoveTrackById = { tid, ids ->
+                    matchedPlaylist?.let { vm.movePlaylistTrackById(it.id, tid, ids) }
+                  },
                   onSaveTags = vm::saveTrackMetadataTags,
                   onAutoTag = vm::autoTagTracks,
                   onMoveSelectedToEdge = { ids, top ->
