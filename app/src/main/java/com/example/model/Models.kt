@@ -11,8 +11,8 @@ enum class LanguageMode(val code: String, val displayName: String) {
 
 enum class LibraryTab(val labelKo: String, val labelEn: String) {
   FOR_YOU("홈", "Home"),
-  SONGS("노래", "Songs"),
   PLAYLISTS("플레이리스트", "Playlists"),
+  SONGS("노래", "Songs"),
   FOLDERS("폴더", "Folders"),
   ALBUMS("앨범", "Albums"),
   ARTISTS("아티스트", "Artists"),

@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -177,9 +178,11 @@ fun SyncedLyricsOverlay(
   onLoadLrcFile: () -> Unit,
   onDismiss: () -> Unit,
   modifier: Modifier = Modifier,
+  onSaveLyrics: (String) -> Unit = {},
 ) {
   val skin = LocalMacAmpSkin.current
   var showManualSearchDialog by remember { mutableStateOf(false) }
+  var showEditDialog by remember { mutableStateOf(false) }
 
   AnimatedVisibility(
     visible = visible,
@@ -274,6 +277,17 @@ fun SyncedLyricsOverlay(
           Icon(
             imageVector = Icons.Rounded.FileOpen,
             contentDescription = if (isEn) "Load local .lrc file" else "로컬 .lrc 파일 불러오기",
+            tint = TextPrimary,
+          )
+        }
+        IconButton(
+          onClick = { showEditDialog = true },
+          enabled = track != null && lyricsState !is LyricsState.Loading,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("lyrics_overlay_edit"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Edit,
+            contentDescription = if (isEn) "Edit lyrics" else "가사 수정",
             tint = TextPrimary,
           )
         }
@@ -454,6 +468,15 @@ fun SyncedLyricsOverlay(
         }
       }
     }
+  }
+
+  if (showEditDialog) {
+    LyricsEditDialog(
+      lyricsState = lyricsState,
+      isEn = isEn,
+      onDismiss = { showEditDialog = false },
+      onSave = { showEditDialog = false; onSaveLyrics(it) },
+    )
   }
 
   if (showManualSearchDialog) {
@@ -705,6 +728,54 @@ fun SyncedLyricsViewport(
       }
     }
   }
+}
+
+/** 가사 직접 수정창. 싱크 가사는 [mm:ss.xx] 줄 그대로 보여 주고, 저장하면 곡별 가사 보관함에 덮어쓴다. */
+@Composable
+fun LyricsEditDialog(
+  lyricsState: LyricsState,
+  isEn: Boolean,
+  onDismiss: () -> Unit,
+  onSave: (String) -> Unit,
+) {
+  val initial =
+    remember(lyricsState) {
+      (lyricsState as? LyricsState.Loaded)?.lines.orEmpty().joinToString("\n") { l ->
+        val t = l.timestampMs
+        if (t == null) l.text
+        else "[%02d:%02d.%02d]%s".format(t / 60000, (t / 1000) % 60, (t % 1000) / 10, l.text)
+      }
+    }
+  var text by remember(initial) { mutableStateOf(initial) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(if (isEn) "Edit Lyrics" else "가사 수정") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text =
+            if (isEn) "Lines like [01:23.45]text keep the sync. Plain text is saved as normal lyrics."
+            else "[01:23.45]글 모양의 줄은 싱크가 유지되고, 시간표 없이 쓰면 일반 가사로 저장됩니다.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+          value = text,
+          onValueChange = { text = it },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 360.dp).testTag("lyrics_edit_input"),
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(
+        onClick = { onSave(text) },
+        enabled = text.isNotBlank(),
+        modifier = Modifier.testTag("lyrics_edit_save"),
+      ) { Text(if (isEn) "Save" else "저장") }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text(if (isEn) "Cancel" else "취소") } },
+  )
 }
 
 @Composable

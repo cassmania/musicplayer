@@ -273,6 +273,10 @@ class LyricsRepository(
     return entity.toLoadedState(trackId = track.id, fromCache = false)
   }
 
+  /** 사용자가 직접 고친 가사를 저장한다. [mm:ss.xx] 시간표가 있으면 싱크 가사, 없으면 일반 가사. */
+  suspend fun saveEditedLyrics(track: TrackItem, text: String): LyricsState =
+    importLocalLrcText(track, text, sourceLabel = "직접 수정")
+
   suspend fun importLocalLrcText(
     track: TrackItem,
     rawContent: String,

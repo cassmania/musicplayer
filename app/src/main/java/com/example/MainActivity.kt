@@ -414,6 +414,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
               onCycleRepeat = vm::cycleRepeatMode,
               onToggleFavorite = vm::toggleFavorite,
               onRefreshLyrics = vm::refreshLyrics,
+                  onSaveLyrics = vm::saveEditedLyrics,
               onOpenEqualizer = {
                 scope.launch { bottomSheetState.partialExpand() }
                 if (!currentRoute.contains("RouteEqualizer")) {
@@ -661,6 +662,7 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   },
                   lyricsState = state.lyricsState,
                   onRefreshLyrics = vm::refreshLyrics,
+                  onSaveLyrics = vm::saveEditedLyrics,
                   onLoadLrcFile = { pickLrcFileLauncher.launch(arrayOf("*/*")) },
                   onOpenAiCoverStudio = { trackId ->
                     navController.navigate(RouteAiCoverStudio(trackId))

@@ -452,6 +452,17 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     )
   }
 
+  fun saveEditedLyrics(text: String) {
+    val track = uiState.value.playback.currentTrack ?: return
+    lyricsFetchJob?.cancel()
+    lyricsFetchJob =
+      viewModelScope.launch {
+        lyricsFlow.value = lyricsRepository.saveEditedLyrics(track, text)
+        val isEn = uiState.value.settings.language == LanguageMode.EN
+        showMessage(if (isEn) "Lyrics saved" else "가사를 저장했습니다")
+      }
+  }
+
   fun importLrcForCurrentTrack(uri: Uri) {
     val track = uiState.value.playback.currentTrack ?: return
     lyricsFetchJob?.cancel()

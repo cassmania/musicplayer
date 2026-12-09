@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Headphones
@@ -536,6 +537,7 @@ fun PersistentPlayerBottomSheetContent(
   onOpenSleepTimer: () -> Unit,
   onShareTrack: () -> Unit,
   onLoadLrcFile: () -> Unit = {},
+  onSaveLyrics: (String) -> Unit = {},
   onOpenFullPlayer: () -> Unit = {},
   visualizerFrameFlow: kotlinx.coroutines.flow.StateFlow<com.example.playback.VisualizerFrame> = com.example.playback.VisualizerTelemetry.frame,
   visualizerMode: com.example.model.VisualizerDisplayMode = com.example.model.VisualizerDisplayMode.SPECTRUM,
@@ -577,6 +579,7 @@ fun PersistentPlayerBottomSheetContent(
         val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
         val pagerScope = rememberCoroutineScope()
         var showLyricsSearchDialog by remember { mutableStateOf(false) }
+        var showLyricsEditDialog by remember { mutableStateOf(false) }
         var showAudioStatsOverlay by remember { mutableStateOf(false) }
 
         BlurredArtworkBackdrop(
@@ -808,6 +811,7 @@ fun PersistentPlayerBottomSheetContent(
                 onRefresh = { onRefreshLyrics(null, null) },
                 onOpenManualSearch = { showLyricsSearchDialog = true },
                 onLoadLrcFile = onLoadLrcFile,
+                onEditLyrics = { showLyricsEditDialog = true },
               )
             }
           }
@@ -983,6 +987,14 @@ fun PersistentPlayerBottomSheetContent(
         }
         }
 
+        if (showLyricsEditDialog) {
+          LyricsEditDialog(
+            lyricsState = lyricsState,
+            isEn = isEn,
+            onDismiss = { showLyricsEditDialog = false },
+            onSave = { showLyricsEditDialog = false; onSaveLyrics(it) },
+          )
+        }
         if (showLyricsSearchDialog) {
           LyricsSearchDialog(
             initialTitle = track?.title.orEmpty(),
@@ -1058,6 +1070,7 @@ private fun ExpandedLyricsPage(
   onRefresh: () -> Unit,
   onOpenManualSearch: () -> Unit,
   onLoadLrcFile: () -> Unit,
+  onEditLyrics: () -> Unit,
 ) {
   Column(
     modifier =
@@ -1130,6 +1143,17 @@ private fun ExpandedLyricsPage(
         Icon(
           imageVector = Icons.Rounded.FileOpen,
           contentDescription = if (isEn) "Load local .lrc file" else "로컬 .lrc 파일 불러오기",
+          tint = TextPrimary,
+        )
+      }
+      IconButton(
+        onClick = onEditLyrics,
+        enabled = track != null && lyricsState !is LyricsState.Loading,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("lyrics_edit_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Edit,
+          contentDescription = if (isEn) "Edit lyrics" else "가사 수정",
           tint = TextPrimary,
         )
       }

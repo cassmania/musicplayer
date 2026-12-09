@@ -387,6 +387,7 @@ fun LibraryScreen(
         FoldersVaultContent(
           state = state,
           isEn = isEn,
+          onDeletePlaylist = onDeletePlaylist,
           onPickVaultFolder = onPickVaultFolder,
           onPickAudioFiles = onPickAudioFiles,
           onPickAudioFilesForPlaylist = onPickAudioFilesForPlaylist,
@@ -1829,6 +1830,10 @@ private fun PlaylistsContent(
     items(visiblePlaylists, key = { it.id }) { pl ->
       val firstTrack = pl.trackIds.firstOrNull()?.let { id -> state.tracks.firstOrNull { it.id == id } }
       val isSystemFolder = MusicRepository.isSystemFolderName(pl.name)
+      var askDeletePl by remember { mutableStateOf(false) }
+      if (askDeletePl) {
+        ConfirmDeleteFolderDialog(pl.name, isEn, { askDeletePl = false }) { askDeletePl = false; onDeletePlaylist(pl.id) }
+      }
       Row(
         modifier =
           Modifier
@@ -1876,23 +1881,15 @@ private fun PlaylistsContent(
             color = TextSecondary,
           )
         }
-        if (isSystemFolder) {
+        IconButton(
+          onClick = { if (isSystemFolder) askDeletePl = true else onDeletePlaylist(pl.id) },
+          modifier = Modifier.minimumInteractiveComponentSize(),
+        ) {
           Icon(
-            imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = null,
+            Icons.Rounded.DeleteOutline,
+            contentDescription = if (isEn) "Delete playlist" else "재생목록 삭제",
             tint = TextSecondary,
           )
-        } else {
-          IconButton(
-            onClick = { onDeletePlaylist(pl.id) },
-            modifier = Modifier.minimumInteractiveComponentSize(),
-          ) {
-            Icon(
-              Icons.Rounded.DeleteOutline,
-              contentDescription = if (isEn) "Delete playlist" else "재생목록 삭제",
-              tint = TextSecondary,
-            )
-          }
         }
       }
     }
@@ -1900,9 +1897,26 @@ private fun PlaylistsContent(
 }
 
 @Composable
+private fun ConfirmDeleteFolderDialog(name: String, isEn: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(if (isEn) "Delete \"$name\"?" else "\"$name\" 삭제") },
+    text = {
+      Text(
+        if (isEn) "Only the list is removed. Songs stay in your library."
+        else "목록만 지워집니다. 곡 파일은 그대로 남습니다.",
+      )
+    },
+    confirmButton = { TextButton(onClick = onConfirm) { Text(if (isEn) "Delete" else "삭제") } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text(if (isEn) "Cancel" else "취소") } },
+  )
+}
+
+@Composable
 private fun FoldersVaultContent(
   state: MacAmpUiState,
   isEn: Boolean,
+  onDeletePlaylist: (Long) -> Unit,
   onPickVaultFolder: () -> Unit,
   onPickAudioFiles: () -> Unit,
   onPickAudioFilesForPlaylist: (Long) -> Unit,
@@ -1964,6 +1978,10 @@ private fun FoldersVaultContent(
       }
 
       items(systemFolders, key = { (pl, _) -> "sys_folder_${pl.id}" }) { (pl, list) ->
+        var askDelete by remember { mutableStateOf(false) }
+        if (askDelete) {
+          ConfirmDeleteFolderDialog(pl.name, isEn, { askDelete = false }) { askDelete = false; onDeletePlaylist(pl.id) }
+        }
         val isFavoritesFolder = pl.name == MusicRepository.SYSTEM_FOLDER_FAVORITES
         val folderIcon = if (isFavoritesFolder) Icons.Rounded.Favorite else Icons.Rounded.FolderSpecial
         val badgeColor = if (isFavoritesFolder) Color(0xFFFF4D6D) else skin.accent
@@ -2040,6 +2058,16 @@ private fun FoldersVaultContent(
               imageVector = Icons.Rounded.Add,
               contentDescription = if (isEn) "Add files to ${pl.name}" else "${pl.name}에 음악 추가",
               tint = Color.White,
+            )
+          }
+          IconButton(
+            onClick = { askDelete = true },
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("system_folder_delete_${pl.name}"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.DeleteOutline,
+              contentDescription = if (isEn) "Delete ${pl.name}" else "${pl.name} 삭제",
+              tint = TextSecondary,
             )
           }
         }

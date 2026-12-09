@@ -193,10 +193,22 @@ class MusicRepository(
     ensureDefaultSmartPlaylists()
   }
 
+  // 사용자가 지운 즐겨찾기/애청곡은 시작할 때 다시 만들지 않는다.
+  private val folderPrefs by lazy { context.getSharedPreferences("system_folders", Context.MODE_PRIVATE) }
+
+  private fun removedSystemFolders(): Set<String> = folderPrefs.getStringSet("removed", emptySet()) ?: emptySet()
+
+  private fun setFolderRemoved(name: String, removed: Boolean) {
+    val next = removedSystemFolders().toMutableSet()
+    if (removed) next.add(name) else next.remove(name)
+    folderPrefs.edit().putStringSet("removed", next).apply()
+  }
+
   suspend fun ensureSystemFolders() = withContext(Dispatchers.IO) {
     val baseTime = System.currentTimeMillis()
+    val removed = removedSystemFolders()
     SYSTEM_FOLDER_NAMES.forEachIndexed { idx, name ->
-      if (libraryDao.getPlaylistByName(name) == null) {
+      if (name !in removed && libraryDao.getPlaylistByName(name) == null) {
         libraryDao.insertPlaylist(
           PlaylistEntity(
             name = name,
@@ -523,6 +535,7 @@ class MusicRepository(
       if (clean.isEmpty()) return@withContext
       val existing = libraryDao.getPlaylistByName(clean)
       val id = existing?.id ?: libraryDao.insertPlaylist(PlaylistEntity(name = clean))
+      if (isSystemFolderName(clean)) setFolderRemoved(clean, false)
       if (initialTrackIds.isNotEmpty()) {
         addTracksToPlaylist(id, initialTrackIds)
       }
@@ -607,7 +620,7 @@ class MusicRepository(
   suspend fun deletePlaylist(playlistId: Long) =
     withContext(Dispatchers.IO) {
       val playlist = libraryDao.getPlaylistById(playlistId) ?: return@withContext
-      if (isSystemFolderName(playlist.name)) return@withContext
+      if (isSystemFolderName(playlist.name)) setFolderRemoved(playlist.name, true)
       libraryDao.clearPlaylistTracks(playlistId)
       libraryDao.deletePlaylist(playlistId)
     }
