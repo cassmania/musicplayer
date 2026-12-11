@@ -90,8 +90,12 @@ data class SendPlan(
   val includeFavorites: Boolean,
   val playlistNames: List<String>,
   val extraTracks: List<TrackItem> = emptyList(),
-  /** false 면 파일은 안 보내고 목록만 맞춘다(헤라에 같은 곡이 이미 있을 때) */
+  /** false 면 즐겨찾기·재생목록 곡은 파일을 안 보내고 목록만 맞춘다(골라 보낸 곡·폴더는 늘 파일을 보냄) */
   val sendFiles: Boolean = true,
+  /** 헤라에서도 곡·재생 순서를 똑같이 맞출 재생목록 이름(예: 애청곡) */
+  val exactPlaylists: List<String> = emptyList(),
+  /** 폴더 단위로 고른 곡: 곡 ID → 헤라에서 저장할 하위 폴더 이름 */
+  val folderOf: Map<String, String> = emptyMap(),
 )
 
 data class SendProgress(
@@ -143,11 +147,12 @@ class HeraWifiSender(context: Context) {
       val listTracks = chosenLists.associate { pl -> pl.name to pl.trackIds.mapNotNull { byId[it] } }
       val everything = (favorites + listTracks.values.flatten() + plan.extraTracks).distinctBy { it.id }
       if (everything.isEmpty()) throw IllegalStateException("보낼 곡이 없어요")
+      val extraIds = plan.extraTracks.mapTo(HashSet()) { it.id }
 
       _progress.value = SendProgress(stage = "헤라에 이미 있는 곡 확인 중", total = everything.size)
-      val infos = everything.associate { it.id to toSongInfo(it) }
+      val infos = everything.associate { it.id to toSongInfo(it).copy(folder = SongMatcher.safeFolderName(plan.folderOf[it.id].orEmpty())) }
       val need = client.check(infos.values.toList()).need.toSet()
-      val toSend = if (plan.sendFiles) everything.filter { it.id in need } else emptyList()
+      val toSend = everything.filter { it.id in need && (plan.sendFiles || it.id in extraIds) }
 
       val failed = mutableListOf<String>()
       var sentCount = 0
@@ -169,16 +174,23 @@ class HeraWifiSender(context: Context) {
         if (r?.ok == true) sentCount++ else failed.add("${t.artist} - ${t.title} (${r?.message ?: result.exceptionOrNull()?.message ?: "실패"})")
       }
 
-      _progress.value = SendProgress(stage = "애청곡·즐겨찾기 맞추는 중", done = toSend.size, total = toSend.size)
+      // 즐겨찾기·재생목록을 고르지 않고 곡·폴더만 보냈으면 목록 맞추기는 건너뛴다
+      val doSync = plan.includeFavorites || chosenLists.isNotEmpty()
       val sync =
-        client.sync(
-          SyncRequest(
-            favorites = favorites.map { infos.getValue(it.id) },
-            playlists = listTracks.mapValues { (_, ts) -> ts.map { infos.getValue(it.id) } },
-            playlistOrder = chosenLists.map { it.name },
-          ),
-        )
-      val listsText = sync.playlistMatched.entries.joinToString(" · ") { "${it.key} ${it.value}곡" }
+        if (!doSync) SyncResult()
+        else {
+          _progress.value = SendProgress(stage = "애청곡·즐겨찾기 맞추는 중", done = toSend.size, total = toSend.size)
+          client.sync(
+            SyncRequest(
+              favorites = favorites.map { infos.getValue(it.id) },
+              playlists = listTracks.mapValues { (_, ts) -> ts.map { infos.getValue(it.id) } },
+              playlistOrder = chosenLists.map { it.name },
+              exactPlaylists = plan.exactPlaylists.filter { n -> chosenLists.any { it.name == n } },
+            ),
+          )
+        }
+      val exactSet = plan.exactPlaylists.toSet()
+      val listsText = sync.playlistMatched.entries.joinToString(" · ") { "${it.key} ${it.value}곡" + if (it.key in exactSet) "(순서까지)" else "" }
       val summary = buildString {
         append("새로 보낸 파일 ${sentCount}곡, 이미 있던 곡 ${everything.size - need.size}곡\n")
         if (plan.includeFavorites) append("즐겨찾기 ${sync.favoritesMatched}곡 맞춤\n")
@@ -214,7 +226,8 @@ class HeraWifiSender(context: Context) {
       (Uri.parse(t.uriString).lastPathSegment ?: t.uriString).substringAfterLast('.', "").lowercase().takeIf { it.length in 2..4 }
         ?: displayName(t.uriString)?.substringAfterLast('.', "")?.lowercase()?.takeIf { it.length in 2..4 }
         ?: "mp3"
-    val base = "${t.artist} - ${t.title}".replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(120)
+    val artistKnown = t.artist.isNotBlank() && !SongMatcher.isUnknownArtist(t.artist)
+    val base = (if (artistKnown) "${t.artist} - ${t.title}" else t.title.ifBlank { "music" }).replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(120)
     return SongInfo(
       key = t.id,
       title = t.title,

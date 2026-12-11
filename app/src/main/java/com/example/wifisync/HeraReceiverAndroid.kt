@@ -93,12 +93,15 @@ class HeraReceiverAndroid(context: Context) : HeraReceiverBackend {
       log("음악 파일이 아니라 건너뜀: $name", ok = false)
       return UploadResult(false, "음악 파일(mp3·flac·m4a 등)만 받을 수 있어요")
     }
+    // 폴더 단위로 보낸 곡은 Music/HeraTransfer/폴더이름 에 둔다
+    val sub = SongMatcher.safeFolderName(info.folder)
+    val relPath = Environment.DIRECTORY_MUSIC + "/" + HeraWifi.TRANSFER_FOLDER + (if (sub.isNotEmpty()) "/$sub" else "")
     val resolver = app.contentResolver
     val values =
       ContentValues().apply {
         put(MediaStore.Audio.Media.DISPLAY_NAME, name)
         put(MediaStore.Audio.Media.MIME_TYPE, mimeOf(ext))
-        put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/" + HeraWifi.TRANSFER_FOLDER)
+        put(MediaStore.Audio.Media.RELATIVE_PATH, relPath)
         put(MediaStore.Audio.Media.IS_PENDING, 1)
       }
     val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -125,7 +128,7 @@ class HeraReceiverAndroid(context: Context) : HeraReceiverBackend {
     }
 
     // 헤라 라이브러리에 넣기(앱의 '파일 골라 넣기'와 같은 방법 → 곡 ID = uri_주소해시)
-    val added = runBlocking(Dispatchers.IO) { repo.importAudioUris(listOf(uri), HeraWifi.TRANSFER_FOLDER) }
+    val added = runBlocking(Dispatchers.IO) { repo.importAudioUris(listOf(uri), sub.ifEmpty { HeraWifi.TRANSFER_FOLDER }) }
     val trackId = "uri_${uri.toString().hashCode()}"
     if (added == 0) {
       runCatching { resolver.delete(uri, null, null) }
@@ -179,7 +182,11 @@ class HeraReceiverAndroid(context: Context) : HeraReceiverBackend {
           val id = resolve(s)
           if (id == null) missing.add(label(s)) else if (id !in ids) ids.add(id)
         }
-        if (ids.isNotEmpty() || songs.isEmpty()) repo.createPlaylist(name, ids)
+        // 하나도 못 찾았으면(파일이 아직 없을 때) 헤라 목록을 비우지 않는다
+        if (ids.isNotEmpty() || songs.isEmpty()) {
+          if (name in request.exactPlaylists) repo.setPlaylistExactly(name, ids) // 곡·순서를 보낸 그대로
+          else repo.createPlaylist(name, ids)
+        }
         matched[name] = ids.size
       }
     }

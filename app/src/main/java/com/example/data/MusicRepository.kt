@@ -541,6 +541,18 @@ class MusicRepository(
       }
     }
 
+  /** 재생목록을 주어진 곡·순서와 똑같이 만든다(없으면 새로 만든다). 목록에서만 빠지고 곡 파일은 그대로. */
+  suspend fun setPlaylistExactly(name: String, orderedTrackIds: List<String>) =
+    withContext(Dispatchers.IO) {
+      val clean = name.trim()
+      if (clean.isEmpty()) return@withContext
+      val existing = libraryDao.getPlaylistByName(clean)
+      val id = existing?.id ?: libraryDao.insertPlaylist(PlaylistEntity(name = clean))
+      if (isSystemFolderName(clean)) setFolderRemoved(clean, false)
+      val refs = orderedTrackIds.distinct().mapIndexed { index, trackId -> PlaylistTrackCrossRef(playlistId = id, trackId = trackId, sortOrder = index) }
+      libraryDao.replacePlaylistTracks(id, refs)
+    }
+
   suspend fun addTrackToPlaylist(playlistId: Long, trackId: String) {
     addTracksToPlaylist(playlistId, listOf(trackId))
   }

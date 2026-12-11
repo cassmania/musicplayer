@@ -41,6 +41,8 @@ data class SongInfo(
   val durationMs: Long = 0L,
   val fileName: String = "",
   val size: Long = -1L,
+  /** 폴더 단위로 보낼 때 그 폴더 이름(받는 쪽이 같은 이름의 하위 폴더에 저장). 비어 있으면 기본 저장 폴더 */
+  val folder: String = "",
 )
 
 @Serializable
@@ -65,12 +67,16 @@ data class UploadResult(
   val duplicate: Boolean = false,
 )
 
-/** 애청곡·즐겨찾기 맞추기 요청. 지우지는 않고 빠진 곡만 더한다(헤라에 있던 곡은 그대로). */
+/**
+ * 애청곡·즐겨찾기 맞추기 요청. 기본은 지우지 않고 빠진 곡만 더한다(헤라에 있던 곡은 그대로).
+ * exactPlaylists 에 든 재생목록은 곡과 재생 순서를 보낸 그대로 똑같이 맞춘다(헤라에만 있던 곡은 그 목록에서만 빠지고 파일은 그대로).
+ */
 @Serializable
 data class SyncRequest(
   val favorites: List<SongInfo> = emptyList(),
   val playlists: Map<String, List<SongInfo>> = emptyMap(),
   val playlistOrder: List<String> = emptyList(),
+  val exactPlaylists: List<String> = emptyList(),
 )
 
 @Serializable
@@ -109,6 +115,10 @@ object SongMatcher {
   fun isUnknownArtist(a: String) = a.trim().lowercase() in unknownArtists
 
   fun durationClose(a: Long, b: Long): Boolean = a <= 0L || b <= 0L || kotlin.math.abs(a - b) < 3_000L
+
+  /** 폴더 이름으로 쓸 수 없는 글자를 빼고 다듬는다(받는 쪽 하위 폴더 이름) */
+  fun safeFolderName(name: String): String =
+    name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().trim('.').take(80).trim()
 
   /** 파일 이름 "가수 - 제목.mp3" 에서 제목·가수를 짐작(웹에서 올린 파일처럼 정보가 없을 때) */
   fun guessFromFileName(fileName: String): Pair<String, String> {
