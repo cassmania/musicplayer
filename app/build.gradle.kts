@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.macamp.rxqmzp"
     minSdk = 34 // 받기 엔진 jar가 쓰는 java.lang.Record 가 안드로이드 14(34)부터 기본 제공
     targetSdk = 36
-    versionCode = 19
-    versionName = "1.3.9"
+    versionCode = 20
+    versionName = "1.4.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

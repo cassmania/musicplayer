@@ -1939,7 +1939,11 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
 
   // Settings & Skin & OTA
   fun selectSkin(skinId: String) {
-    viewModelScope.launch { settingsStore.updateSkin(skinId) }
+    viewModelScope.launch {
+      settingsStore.updateSkin(skinId)
+      // 맥OS 템플릿은 흐림까지 한 벌로 저장돼 있어 같이 바꾼다
+      BuiltinCatalog.templateBlur[skinId]?.let { settingsStore.setGlassBlurIntensity(it) }
+    }
   }
 
   fun setGlassBlurIntensity(intensity: GlassBlurIntensity) {
