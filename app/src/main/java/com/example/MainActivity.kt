@@ -888,11 +888,12 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
   }
 
   if (showTransferDialog) {
-    com.example.ui.screens.TransferMusicDialog(
+    com.example.wifisync.WifiTransferHubDialog(
       tracks = state.tracks,
+      playlists = state.playlists,
       initialId = state.playback.currentTrack?.id,
       onDismiss = { showTransferDialog = false },
-      onSend = { shareTrackFiles(it) },
+      onShareFiles = { shareTrackFiles(it) },
     )
   }
   if (showBackupDialog) {
