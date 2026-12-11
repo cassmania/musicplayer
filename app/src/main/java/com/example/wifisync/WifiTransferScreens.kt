@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -178,8 +179,29 @@ fun HeraSendDialog(
   // 0 고르기, 1 연결, 2 보내는 중/결과, 10 곡 고르기, 11 폴더 고르기
   var step by remember { mutableStateOf(0) }
   var query by remember { mutableStateOf("") }
-  var address by remember { mutableStateOf("") }
-  var pin by remember { mutableStateOf("") }
+  // 마지막에 쓴 헤라 주소·PIN 을 불러온다(헤라 PC 의 IP 가 바뀌면 같은 이름의 헤라를 찾아 새 주소로 바꾼다)
+  val saved = remember { HeraWifiPrefs.load(context) }
+  var address by remember { mutableStateOf(saved.address) }
+  var pin by remember { mutableStateOf(saved.pin) }
+  var deviceName by remember { mutableStateOf(saved.name) }
+  var savedNote by remember { mutableStateOf("") }
+  LaunchedEffect(devices) {
+    val d = HeraWifiPrefs.pick(devices, deviceName) ?: return@LaunchedEffect
+    val value = "${d.host}:${d.port}"
+    if (address != value) {
+      address = value
+      if (deviceName.isNotBlank()) savedNote = "헤라 PC 주소가 바뀌어 새 주소($value)로 맞췄어요"
+    }
+    deviceName = d.name
+  }
+  fun saveHera(note: String) {
+    HeraWifiPrefs.save(context, HeraWifiPrefs.Saved(deviceName, address, pin))
+    savedNote = note
+  }
+  // 보내기에 성공하면 그 주소·PIN 을 기억한다
+  LaunchedEffect(progress.finished, progress.error) {
+    if (step == 2 && progress.finished && progress.error == null && progress.summary.isNotBlank()) saveHera("")
+  }
   var job by remember { mutableStateOf<Job?>(null) }
   val running = step == 2 && !progress.finished
 
@@ -315,10 +337,10 @@ fun HeraSendDialog(
             devices.forEach { d ->
               val value = "${d.host}:${d.port}"
               Row(
-                Modifier.fillMaxWidth().clickable { address = value }.padding(vertical = 4.dp),
+                Modifier.fillMaxWidth().clickable { address = value; deviceName = d.name }.padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                RadioButton(selected = address == value, onClick = { address = value })
+                RadioButton(selected = address == value, onClick = { address = value; deviceName = d.name })
                 Column {
                   Text(d.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                   Text(value, style = MaterialTheme.typography.bodySmall)
@@ -328,7 +350,12 @@ fun HeraSendDialog(
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
               value = address,
-              onValueChange = { address = it.trim().removePrefix("http://").removeSuffix("/") },
+              onValueChange = {
+                address = it.trim().removePrefix("http://").removeSuffix("/")
+                // 직접 적은 주소는 그대로 쓴다(찾은 헤라 주소로 바꾸지 않음)
+                deviceName = devices.firstOrNull { d -> "${d.host}:${d.port}" == address }?.name.orEmpty()
+                savedNote = ""
+              },
               label = { Text("헤라 주소 (예: 192.168.0.12:8765)") },
               singleLine = true,
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -337,12 +364,19 @@ fun HeraSendDialog(
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
               value = pin,
-              onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6) },
+              onValueChange = { v -> pin = v.filter { it.isDigit() }.take(6); savedNote = "" },
               label = { Text("헤라 화면의 PIN 6자리") },
               singleLine = true,
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
               modifier = Modifier.fillMaxWidth(),
             )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              TextButton(
+                enabled = parseAddress(address) != null && pin.length == 6,
+                onClick = { saveHera("주소·PIN 을 저장했어요. 다음에 열면 자동으로 채워져요") },
+              ) { Text("주소·PIN 저장") }
+            }
+            if (savedNote.isNotBlank()) Text(savedNote, style = MaterialTheme.typography.bodySmall)
           }
         else ->
           Column(Modifier.heightIn(max = 460.dp)) {

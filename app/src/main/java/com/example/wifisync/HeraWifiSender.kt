@@ -85,6 +85,31 @@ class HeraDiscovery(context: Context) {
   }
 }
 
+/** 마지막으로 연결한 헤라(이름·주소·PIN)를 기억한다. 같은 이름의 헤라를 다시 찾으면 PC 의 바뀐 IP 를 따라간다 */
+object HeraWifiPrefs {
+  private const val FILE = "hera_wifi"
+
+  data class Saved(val name: String = "", val address: String = "", val pin: String = "")
+
+  fun load(context: Context): Saved {
+    val p = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    return Saved(p.getString("name", "").orEmpty(), p.getString("address", "").orEmpty(), p.getString("pin", "").orEmpty())
+  }
+
+  fun save(context: Context, saved: Saved) {
+    context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+      .putString("name", saved.name)
+      .putString("address", saved.address)
+      .putString("pin", saved.pin)
+      .apply()
+  }
+
+  /** 찾은 헤라 가운데 기억한 헤라(이름이 같은 것). 기억한 이름이 없고 헤라가 하나뿐이면 그 헤라 */
+  fun pick(devices: List<HeraDevice>, savedName: String): HeraDevice? =
+    if (savedName.isNotBlank()) devices.firstOrNull { it.name == savedName }
+    else devices.singleOrNull()
+}
+
 /** 무엇을 보낼지 */
 data class SendPlan(
   val includeFavorites: Boolean,
@@ -156,6 +181,8 @@ class HeraWifiSender(context: Context) {
 
       val failed = mutableListOf<String>()
       var sentCount = 0
+      // 헤라가 '이미 있는 곡'이라며 저장하지 않은 곡(보냈다고 세지 않는다)
+      val skipped = mutableListOf<String>()
       toSend.forEachIndexed { i, t ->
         currentCoroutineContext().ensureActive()
         val info = infos.getValue(t.id)
@@ -171,7 +198,9 @@ class HeraWifiSender(context: Context) {
           }
         result.exceptionOrNull()?.let { if (it is HeraWifiClient.HeraHttpException && (it.code == 401 || it.code == 429)) throw it }
         val r = result.getOrNull()
-        if (r?.ok == true) sentCount++ else failed.add("${t.artist} - ${t.title} (${r?.message ?: result.exceptionOrNull()?.message ?: "실패"})")
+        if (r?.ok == true && r.duplicate) skipped.add("${t.artist} - ${t.title}")
+        else if (r?.ok == true) sentCount++
+        else failed.add("${t.artist} - ${t.title} (${r?.message ?: result.exceptionOrNull()?.message ?: "실패"})")
       }
 
       // 즐겨찾기·재생목록을 고르지 않고 곡·폴더만 보냈으면 목록 맞추기는 건너뛴다
@@ -192,7 +221,9 @@ class HeraWifiSender(context: Context) {
       val exactSet = plan.exactPlaylists.toSet()
       val listsText = sync.playlistMatched.entries.joinToString(" · ") { "${it.key} ${it.value}곡" + if (it.key in exactSet) "(순서까지)" else "" }
       val summary = buildString {
-        append("새로 보낸 파일 ${sentCount}곡, 이미 있던 곡 ${everything.size - need.size}곡\n")
+        append("헤라에 새로 저장 ${sentCount}곡\n")
+        val already = everything.size - need.size + skipped.size
+        if (already > 0) append("헤라에 이미 있어 저장 안 함 ${already}곡\n")
         if (plan.includeFavorites) append("즐겨찾기 ${sync.favoritesMatched}곡 맞춤\n")
         if (listsText.isNotBlank()) append("$listsText 맞춤\n")
         if (sync.missingSongs.isNotEmpty()) append("헤라에 없어 빠진 곡 ${sync.missingSongs.size}곡\n")
@@ -205,7 +236,7 @@ class HeraWifiSender(context: Context) {
           total = toSend.size,
           finished = true,
           summary = summary,
-          failedSongs = failed + sync.missingSongs.map { "$it (헤라에 파일 없음)" },
+          failedSongs = failed + sync.missingSongs.map { "$it (헤라에 파일 없음)" } + skipped.map { "$it (헤라에 이미 있음)" },
         )
     } catch (e: CancellationException) {
       _progress.value = _progress.value.copy(finished = true, error = "멈췄어요")
