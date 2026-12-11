@@ -1,5 +1,7 @@
 package com.example.wifisync
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Wifi
@@ -52,7 +55,9 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.MusicRepository
 import com.example.model.PlaylistItem
 import com.example.model.TrackItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 /**
@@ -81,7 +86,7 @@ fun WifiTransferHubDialog(
         text = {
           Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             HubRow(Icons.Rounded.Share, "카카오톡 등으로 보내기", "곡을 골라 파일을 공유합니다") { mode = 1 }
-            HubRow(Icons.Rounded.Wifi, "와이파이로 헤라에 보내기", "애청곡·즐겨찾기와 음악 파일을 헤라 뮤직 플레이어로 옮기고 맞춥니다") { mode = 2 }
+            HubRow(Icons.Rounded.Wifi, "와이파이로 헤라에 보내기", "애청곡 순서 맞추기, 곡·폴더 골라 보내기 (헤라 PC판·폰판)") { mode = 2 }
             HubRow(Icons.Rounded.Download, "와이파이로 받기 (헤라)", "이 폰이 받는 쪽일 때. 다른 폰이나 PC 인터넷 창에서 음악을 넣을 수 있어요") { mode = 3 }
           }
         },
@@ -129,37 +134,172 @@ fun HeraSendDialog(
   val lists = remember(playlists) { playlists.filter { it.name != MusicRepository.SYSTEM_FOLDER_FAVORITES } }
   var includeFav by remember { mutableStateOf(true) }
   val pickedLists = remember { mutableStateListOf<String>().apply { if (playlists.any { it.name == MusicRepository.SYSTEM_FOLDER_BELOVED }) add(MusicRepository.SYSTEM_FOLDER_BELOVED) } }
+  // 고른 재생목록은 헤라에서도 곡·재생 순서를 똑같이(기본 켬)
+  var exactOrder by remember { mutableStateOf(true) }
   var sendFiles by remember { mutableStateOf(true) }
-  var step by remember { mutableStateOf(0) } // 0 고르기, 1 연결, 2 보내는 중/결과
+
+  // 파일 단위·폴더 단위 보내기
+  val pickedTrackIds = remember { mutableStateListOf<String>() }
+  val pickedFolders = remember { mutableStateListOf<String>() }
+  val deviceFiles = remember { mutableStateListOf<TrackItem>() }
+  val deviceFolders = remember { mutableStateListOf<Pair<String, List<TrackItem>>>() }
+  var scanning by remember { mutableStateOf(false) }
+  val libFolders = remember(tracks) { tracks.filter { it.folderName.isNotBlank() }.groupBy { it.folderName }.toSortedMap(String.CASE_INSENSITIVE_ORDER) }
+
+  val pickFiles =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+      if (uris.isEmpty()) return@rememberLauncherForActivityResult
+      scanning = true
+      scope.launch {
+        val got = withContext(Dispatchers.IO) { DeviceAudio.fromDocuments(context, uris) }
+        val have = deviceFiles.map { it.id }.toSet()
+        deviceFiles.addAll(got.filter { it.id !in have })
+        scanning = false
+      }
+    }
+  val pickTree =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+      if (uri == null) return@rememberLauncherForActivityResult
+      scanning = true
+      scope.launch {
+        val got = withContext(Dispatchers.IO) { runCatching { DeviceAudio.fromTree(context, uri) }.getOrNull() }
+        if (got != null && got.second.isNotEmpty()) {
+          deviceFolders.removeAll { it.first == got.first }
+          deviceFolders.add(got)
+        }
+        scanning = false
+      }
+    }
+
+  val folderTrackCount = pickedFolders.sumOf { libFolders[it]?.size ?: 0 } + deviceFolders.sumOf { it.second.size }
+  val fileCount = pickedTrackIds.size + deviceFiles.size
+  val hasExtras = fileCount > 0 || folderTrackCount > 0
+
+  // 0 고르기, 1 연결, 2 보내는 중/결과, 10 곡 고르기, 11 폴더 고르기
+  var step by remember { mutableStateOf(0) }
+  var query by remember { mutableStateOf("") }
   var address by remember { mutableStateOf("") }
   var pin by remember { mutableStateOf("") }
   var job by remember { mutableStateOf<Job?>(null) }
   val running = step == 2 && !progress.finished
 
+  fun buildPlan(): SendPlan {
+    val byId = tracks.associateBy { it.id }
+    val folderOf = linkedMapOf<String, String>()
+    val extra = mutableListOf<TrackItem>()
+    pickedTrackIds.mapNotNullTo(extra) { byId[it] }
+    extra.addAll(deviceFiles)
+    pickedFolders.forEach { f -> libFolders[f].orEmpty().forEach { t -> extra.add(t); folderOf[t.id] = f } }
+    deviceFolders.forEach { (f, ts) -> ts.forEach { t -> extra.add(t); folderOf[t.id] = f } }
+    return SendPlan(
+      includeFavorites = includeFav,
+      playlistNames = pickedLists.toList(),
+      extraTracks = extra.distinctBy { it.id },
+      sendFiles = sendFiles,
+      exactPlaylists = if (exactOrder) pickedLists.toList() else emptyList(),
+      folderOf = folderOf,
+    )
+  }
+
   AlertDialog(
     onDismissRequest = { if (!running) onDismiss() },
     properties = DialogProperties(dismissOnClickOutside = false),
-    title = { Text(if (step == 2 && progress.finished) "보내기 결과" else "와이파이로 헤라에 보내기") },
+    title = {
+      Text(
+        when {
+          step == 2 && progress.finished -> "보내기 결과"
+          step == 10 -> "곡 골라 보내기"
+          step == 11 -> "폴더 골라 보내기"
+          else -> "와이파이로 헤라에 보내기"
+        },
+      )
+    },
     text = {
       when (step) {
         0 ->
-          LazyColumn(Modifier.heightIn(max = 420.dp)) {
+          LazyColumn(Modifier.heightIn(max = 460.dp)) {
             item {
+              Text("목록 맞추기", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(vertical = 4.dp))
               CheckRow(includeFav, "즐겨찾기 (${favCount}곡)") { includeFav = !includeFav }
-              HorizontalDivider(Modifier.padding(vertical = 4.dp))
-              Text("재생목록", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(vertical = 4.dp))
             }
             items(lists, key = { it.id }) { pl ->
               val on = pl.name in pickedLists
               CheckRow(on, "${pl.name} (${pl.trackIds.size}곡)") { if (on) pickedLists.remove(pl.name) else pickedLists.add(pl.name) }
             }
             item {
-              HorizontalDivider(Modifier.padding(vertical = 4.dp))
-              CheckRow(sendFiles, "헤라에 없는 곡은 음악 파일도 보내기") { sendFiles = !sendFiles }
+              CheckRow(exactOrder, "고른 재생목록은 헤라에서도 곡·재생 순서를 똑같이") { exactOrder = !exactOrder }
               Text(
-                "헤라에 이미 있는 곡은 파일을 다시 보내지 않고 목록만 맞춰요. 헤라에 있던 곡·목록은 지우지 않아요.",
+                if (exactOrder) "헤라의 같은 이름 목록이 쿠팡 목록과 똑같아져요. 헤라에만 있던 곡은 그 목록에서만 빠지고 파일은 그대로예요."
+                else "헤라에 있던 곡은 그대로 두고, 보낸 곡을 보낸 순서대로 맨 위에 더해요.",
                 style = MaterialTheme.typography.bodySmall,
               )
+              HorizontalDivider(Modifier.padding(vertical = 6.dp))
+              Text("파일·폴더 보내기", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(vertical = 4.dp))
+              NavRow("곡 골라 보내기", if (fileCount == 0) "한 곡씩 골라 파일을 보내요" else "${fileCount}곡 골랐어요") { query = ""; step = 10 }
+              NavRow(
+                "폴더 골라 보내기",
+                if (folderTrackCount == 0) "폴더째 보내요. 헤라에서도 같은 이름 폴더에 저장돼요"
+                else "${pickedFolders.size + deviceFolders.size}개 폴더 · ${folderTrackCount}곡 골랐어요",
+              ) { step = 11 }
+              HorizontalDivider(Modifier.padding(vertical = 6.dp))
+              CheckRow(sendFiles, "목록 곡 중 헤라에 없는 곡은 파일도 보내기") { sendFiles = !sendFiles }
+              Text(
+                "헤라에 이미 있는 곡은 파일을 다시 보내지 않아요. 골라 보낸 곡·폴더는 이 설정과 상관없이 파일을 보내요.",
+                style = MaterialTheme.typography.bodySmall,
+              )
+            }
+          }
+        10 -> {
+          val shown =
+            remember(tracks, query) {
+              if (query.isBlank()) tracks else tracks.filter { it.title.contains(query, true) || it.artist.contains(query, true) || it.folderName.contains(query, true) }
+            }
+          Column(Modifier.heightIn(max = 480.dp)) {
+            OutlinedTextField(
+              value = query,
+              onValueChange = { query = it },
+              singleLine = true,
+              placeholder = { Text("곡·가수·폴더 검색") },
+              modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+              TextButton(onClick = {
+                val ids = shown.map { it.id }
+                if (ids.all { it in pickedTrackIds }) pickedTrackIds.removeAll(ids.toSet()) else ids.filter { it !in pickedTrackIds }.forEach(pickedTrackIds::add)
+              }) { Text(if (shown.isNotEmpty() && shown.all { it.id in pickedTrackIds }) "보이는 곡 모두 빼기" else "보이는 곡 모두 고르기") }
+              Spacer(Modifier.weight(1f))
+              TextButton(enabled = !scanning, onClick = { pickFiles.launch(arrayOf("audio/*")) }) { Text("폰 파일에서") }
+            }
+            if (scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn {
+              items(deviceFiles.toList(), key = { "d" + it.id }) { t ->
+                TrackCheckRow(true, t.title, "폰 파일 · " + t.artist.ifBlank { "가수 모름" }) { deviceFiles.remove(t) }
+              }
+              items(shown, key = { it.id }) { t ->
+                val on = t.id in pickedTrackIds
+                TrackCheckRow(on, t.title, listOf(t.artist, t.folderName).filter { it.isNotBlank() }.joinToString(" · ")) {
+                  if (on) pickedTrackIds.remove(t.id) else pickedTrackIds.add(t.id)
+                }
+              }
+            }
+          }
+        }
+        11 ->
+          Column(Modifier.heightIn(max = 480.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+              Text("보관함 폴더", style = MaterialTheme.typography.labelLarge)
+              Spacer(Modifier.weight(1f))
+              TextButton(enabled = !scanning, onClick = { pickTree.launch(null) }) { Text("폰의 다른 폴더") }
+            }
+            if (scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn {
+              items(deviceFolders.toList(), key = { "d" + it.first }) { (name, ts) ->
+                TrackCheckRow(true, name, "폰 폴더 · ${ts.size}곡") { deviceFolders.removeAll { it.first == name } }
+              }
+              items(libFolders.keys.toList(), key = { it }) { name ->
+                val on = name in pickedFolders
+                TrackCheckRow(on, name, "${libFolders[name]?.size ?: 0}곡") { if (on) pickedFolders.remove(name) else pickedFolders.add(name) }
+              }
             }
           }
         1 ->
@@ -167,7 +307,7 @@ fun HeraSendDialog(
             Text("같은 와이파이에서 찾은 헤라", style = MaterialTheme.typography.labelLarge)
             if (devices.isEmpty()) {
               Text(
-                "찾는 중… 헤라 폰에서 설정 > 음악 전송 > '와이파이로 받기'를 켜 두세요. 안 보이면 아래에 헤라 화면의 주소를 적어도 돼요.",
+                "찾는 중… 헤라에서 '와이파이로 받기'를 켜 두세요(PC판: 설정 › 와이파이로 받기). 안 보이면 아래에 헤라 화면의 주소를 적어도 돼요.",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(vertical = 6.dp),
               )
@@ -226,7 +366,7 @@ fun HeraSendDialog(
                   )
                 }
               }
-              Text("보내는 동안 두 폰 화면을 켜 두세요.", style = MaterialTheme.typography.bodySmall)
+              Text("보내는 동안 폰 화면을 켜 두세요.", style = MaterialTheme.typography.bodySmall)
             } else if (progress.error != null) {
               Text(progress.error ?: "", color = MaterialTheme.colorScheme.error)
             } else {
@@ -244,25 +384,20 @@ fun HeraSendDialog(
     confirmButton = {
       when (step) {
         0 ->
-          Button(enabled = includeFav || pickedLists.isNotEmpty(), onClick = { step = 1 }) { Text("다음") }
+          Button(enabled = includeFav || pickedLists.isNotEmpty() || hasExtras, onClick = { step = 1 }) { Text("다음") }
+        10, 11 -> Button(enabled = !scanning, onClick = { step = 0 }) { Text("완료") }
         1 -> {
           val hostPort = parseAddress(address)
           Button(
             enabled = hostPort != null && pin.length == 6,
             onClick = onClick@{
               val (host, port) = hostPort ?: return@onClick
+              val plan = buildPlan()
               sender.reset()
               step = 2
               job =
                 scope.launch {
-                  sender.send(
-                    host = host,
-                    port = port,
-                    pin = pin,
-                    plan = SendPlan(includeFavorites = includeFav, playlistNames = pickedLists.toList(), sendFiles = sendFiles),
-                    allTracks = tracks,
-                    playlists = playlists,
-                  )
+                  sender.send(host = host, port = port, pin = pin, plan = plan, allTracks = tracks, playlists = playlists)
                 }
             },
           ) { Text("보내기") }
@@ -278,6 +413,8 @@ fun HeraSendDialog(
     dismissButton = {
       when (step) {
         0 -> TextButton(onClick = onDismiss) { Text("닫기") }
+        10 -> TextButton(onClick = { pickedTrackIds.clear(); deviceFiles.clear() }) { Text("모두 빼기") }
+        11 -> TextButton(onClick = { pickedFolders.clear(); deviceFolders.clear() }) { Text("모두 빼기") }
         1 -> TextButton(onClick = { step = 0 }) { Text("뒤로") }
         else -> {
           if (progress.finished && progress.error != null) {
@@ -287,6 +424,31 @@ fun HeraSendDialog(
       }
     },
   )
+}
+
+@Composable
+private fun NavRow(title: String, sub: String, onClick: () -> Unit) {
+  Row(
+    Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(onClick = onClick).padding(vertical = 6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Column(Modifier.weight(1f)) {
+      Text(title, fontWeight = FontWeight.SemiBold)
+      Text(sub, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
+  }
+}
+
+@Composable
+private fun TrackCheckRow(checked: Boolean, title: String, sub: String, onToggle: () -> Unit) {
+  Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
+    Checkbox(checked = checked, onCheckedChange = null)
+    Column(Modifier.padding(start = 8.dp)) {
+      Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+  }
 }
 
 @Composable
