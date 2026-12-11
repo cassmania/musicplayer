@@ -518,6 +518,31 @@ object BuiltinCatalog {
   val bands10Hz = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
   val bands5Hz = floatArrayOf(60f, 250f, 1000f, 4000f, 16000f)
 
+  /** 맥OS 유리 스타일 새 템플릿 20종(데스크톱 정리함·문서 정리함과 같은 이름). 폰판은 어두운 화면만 있어 밝은 템플릿도 같은 색감의 어두운 유리로 옮김 */
+  val macTemplates: List<SkinThemeModel> =
+    listOf(
+      SkinThemeModel("mac_aurora", "오로라", "Aurora", "#0D2230", "#050C10", "#0F3A44", "#0A1A24", "#5EF2C2"),
+      SkinThemeModel("mac_sonoma", "소노마", "Sonoma", "#1F2E24", "#090D0A", "#5A8F68", "#24362A", "#8FC9A0"),
+      SkinThemeModel("mac_lemon", "레몬", "Lemon", "#3A3210", "#0E0C05", "#F5D547", "#5C4A0C", "#F5C518"),
+      SkinThemeModel("mac_olive", "올리브", "Olive", "#262A18", "#0B0C07", "#6B7533", "#262A18", "#C2D36B"),
+      SkinThemeModel("mac_slate", "슬레이트 블루", "Slate Blue", "#262D36", "#0A0D11", "#4A5868", "#1C232C", "#8FB3FF"),
+      SkinThemeModel("mac_frost", "프로스트", "Frost", "#16323C", "#070F13", "#BFE6F2", "#1E4652", "#3CCFEA"),
+      SkinThemeModel("mac_wine", "와인", "Wine", "#2E1219", "#0D0507", "#6E1F33", "#2E1219", "#FF4D6D"),
+      SkinThemeModel("mac_latte", "라테", "Latte", "#3A2A1E", "#0F0A07", "#C8A27C", "#4A3426", "#D9A97A"),
+      SkinThemeModel("mac_espresso", "에스프레소", "Espresso", "#1F1714", "#080605", "#4A3328", "#1F1714", "#D4A373"),
+      SkinThemeModel("mac_cherry", "벚꽃", "Sakura", "#3A1A26", "#0F070B", "#F7B6CB", "#5A2438", "#FF7FA8"),
+      SkinThemeModel("mac_nightshift", "나이트 시프트", "Night Shift", "#1D1710", "#080604", "#5A3A12", "#1D1710", "#FF9F0A"),
+      SkinThemeModel("mac_plum", "플럼", "Plum", "#34182C", "#0D060B", "#C98BB6", "#4A1E3C", "#D877B4"),
+      SkinThemeModel("mac_steel", "스틸", "Steel", "#1E2A3A", "#080B10", "#9AA8B8", "#2A3A50", "#7FA6D9"),
+      SkinThemeModel("mac_obsidian", "옵시디언", "Obsidian", "#121214", "#000000", "#2A2A30", "#0A0A0C", "#A78BFA"),
+      SkinThemeModel("mac_neon", "네온", "Neon", "#0A0A1A", "#030308", "#2B0A4A", "#0A0A1A", "#FF2BD6"),
+      SkinThemeModel("mac_sand", "샌드", "Sand", "#3A2C18", "#0E0A06", "#D9C29A", "#4A3820", "#E08A3C"),
+      SkinThemeModel("mac_glacier", "글레이셔", "Glacier", "#10222E", "#050B10", "#2E6A85", "#10222E", "#9BE7FF"),
+      SkinThemeModel("mac_matcha", "말차", "Matcha", "#26301A", "#0A0D07", "#C8D69A", "#3A4A22", "#A3C43E"),
+      SkinThemeModel("mac_mono", "모노", "Mono", "#1C1C1C", "#000000", "#F2F2F2", "#1C1C1C", "#F2F2F2"),
+      SkinThemeModel("mac_sunset", "선셋 퍼플", "Sunset Purple", "#2D1530", "#0C060D", "#8A3A6E", "#2D1530", "#FF8A3D"),
+    )
+
   val defaultSkins: List<SkinThemeModel> =
     listOf(
       SkinThemeModel("coupang", "쿠팡 컬러", "Coupang Colors", "#3D2312", "#0E0A08", "#F4542C", "#915028", "#F4542C"),
@@ -541,5 +566,30 @@ object BuiltinCatalog {
       SkinThemeModel("sky", "스카이 블루", "Sky Blue", "#0C3554", "#050C14", "#38BDF8", "#075985", "#7DD3FC"),
       SkinThemeModel("cyber", "네온 사이버", "Neon Cyber", "#1B0B3A", "#05030C", "#22D3EE", "#701A75", "#E879F9"),
       SkinThemeModel("forest_moss", "포레스트 모스", "Forest Moss", "#253018", "#0A0D07", "#84CC16", "#365314", "#A3E635"),
+    ) + macTemplates
+
+  /** 템플릿마다 정해 둔 유리 흐림. 이 템플릿을 고르면 흐림도 함께 바뀜(기존 21종·내 테마는 흐림을 그대로 둠) */
+  val templateBlur: Map<String, GlassBlurIntensity> =
+    mapOf(
+      "mac_aurora" to GlassBlurIntensity.DEEP,
+      "mac_sonoma" to GlassBlurIntensity.FROSTED,
+      "mac_lemon" to GlassBlurIntensity.FROSTED,
+      "mac_olive" to GlassBlurIntensity.SUBTLE,
+      "mac_slate" to GlassBlurIntensity.SUBTLE,
+      "mac_frost" to GlassBlurIntensity.DEEP,
+      "mac_wine" to GlassBlurIntensity.FROSTED,
+      "mac_latte" to GlassBlurIntensity.SUBTLE,
+      "mac_espresso" to GlassBlurIntensity.SUBTLE,
+      "mac_cherry" to GlassBlurIntensity.DEEP,
+      "mac_nightshift" to GlassBlurIntensity.SUBTLE,
+      "mac_plum" to GlassBlurIntensity.FROSTED,
+      "mac_steel" to GlassBlurIntensity.SUBTLE,
+      "mac_obsidian" to GlassBlurIntensity.SUBTLE,
+      "mac_neon" to GlassBlurIntensity.FROSTED,
+      "mac_sand" to GlassBlurIntensity.SUBTLE,
+      "mac_glacier" to GlassBlurIntensity.DEEP,
+      "mac_matcha" to GlassBlurIntensity.FROSTED,
+      "mac_mono" to GlassBlurIntensity.CLEAR,
+      "mac_sunset" to GlassBlurIntensity.FROSTED,
     )
 }

@@ -432,29 +432,58 @@ fun SkinThemeScreen(
       // 팔레트: 높이 고정 그리드를 쓰지 않고 줄 단위로 펼친다(화면 전체가 스크롤되므로 몇 개든 잘리지 않음)
       var editing by remember { mutableStateOf<SkinThemeModel?>(null) }
       var creating by remember { mutableStateOf(false) }
-      val cards = state.skins + listOf<SkinThemeModel?>(null) // 마지막 칸 = 새 테마 만들기
+      // 기본 팔레트 / 맥OS 새 템플릿 / 내 테마·추가 테마 로 나눠 보여 준다(마지막 칸 = 새 테마 만들기)
+      val builtinIds = remember { com.example.model.BuiltinCatalog.defaultSkins.map { it.id }.toSet() }
+      val macIds = remember { com.example.model.BuiltinCatalog.macTemplates.map { it.id }.toSet() }
+      val classicCards = state.skins.filter { it.id in builtinIds && it.id !in macIds }
+      val macCards = state.skins.filter { it.id in macIds }
+      val myCards: List<SkinThemeModel?> = state.skins.filter { it.id !in builtinIds } + listOf<SkinThemeModel?>(null)
+      val sections =
+        listOf(
+          (if (isEn) "Classic palettes · ${classicCards.size}" else "기본 팔레트 · ${classicCards.size}종") to classicCards,
+          (if (isEn) "macOS glass templates · ${macCards.size}" else "맥OS 유리 템플릿 · ${macCards.size}종") to macCards,
+          (if (isEn) "My themes" else "내 테마") to myCards,
+        )
       Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        cards.chunked(3).forEach { rowItems ->
-          Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            rowItems.forEach { skin ->
-              Box(Modifier.weight(1f)) {
-                if (skin == null) {
-                  NewThemeCard(isEn = isEn, onClick = { creating = true })
-                } else {
-                  SkinCard(
-                    skin = skin,
-                    selected = skin.id == activeSkin.id,
-                    isEn = isEn,
-                    onClick = { onSelectSkin(skin.id) },
-                    onEdit = if (skin.id.startsWith(CUSTOM_THEME_PREFIX)) ({ editing = skin }) else null,
-                  )
+        sections.forEach { (title, cards) ->
+          if (cards.isEmpty()) return@forEach
+          Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = TextSecondary,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(top = 4.dp, start = 2.dp),
+          )
+          if (cards === macCards) {
+            Text(
+              text = if (isEn) "Each template also sets its own glass blur." else "템플릿마다 유리 흐림도 함께 바뀌어요.",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+              modifier = Modifier.padding(start = 2.dp),
+            )
+          }
+          cards.chunked(3).forEach { rowItems ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+              rowItems.forEach { skin ->
+                Box(Modifier.weight(1f)) {
+                  if (skin == null) {
+                    NewThemeCard(isEn = isEn, onClick = { creating = true })
+                  } else {
+                    SkinCard(
+                      skin = skin,
+                      selected = skin.id == activeSkin.id,
+                      isEn = isEn,
+                      onClick = { onSelectSkin(skin.id) },
+                      onEdit = if (skin.id.startsWith(CUSTOM_THEME_PREFIX)) ({ editing = skin }) else null,
+                    )
+                  }
                 }
               }
+              repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
             }
-            repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
           }
         }
       }
