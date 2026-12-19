@@ -185,7 +185,7 @@ class CollectionSelectionUiTest {
   @Test
   fun dragHandleTap_stillOpensMenu() {
     setScreen()
-    rule.onNodeWithTag("collection_drag_handle_t1").performTouchInput { click() }
+    rule.onNodeWithTag("collection_drag_handle_t1", useUnmergedTree = true).performTouchInput { click() }
     rule.waitForIdle()
     val n = rule.onAllNodes(androidx.compose.ui.test.hasText("위로 한 칸"), useUnmergedTree = true).fetchSemanticsNodes().size
     if (n == 0) {
