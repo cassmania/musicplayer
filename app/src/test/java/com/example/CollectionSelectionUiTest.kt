@@ -27,7 +27,7 @@ import org.robolectric.annotation.Config
 
 /** 재생목록 화면: 길게 눌러 선택 → 위·아래·맨 위·맨 아래·빼기·되돌리기, 재생 중인 곡으로 가기. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], qualifiers = "w411dp-h891dp-xxhdpi")
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class CollectionSelectionUiTest {
   @get:Rule val rule = createComposeRule()
 
