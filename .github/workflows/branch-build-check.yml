@@ -34,6 +34,9 @@ jobs:
         run: gradle assembleDebug --no-daemon --stacktrace
       - name: UI tests (selection / now playing)
         run: gradle testDebugUnitTest --tests com.example.CollectionSelectionUiTest --tests com.example.MacTemplatesTest --tests com.example.QueueManagerTest --no-daemon --stacktrace
+      - name: Show failed test details
+        if: failure()
+        run: grep -h -A40 "<failure" app/build/test-results/testDebugUnitTest/*.xml | head -200 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
