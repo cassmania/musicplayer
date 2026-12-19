@@ -37,6 +37,15 @@ data class QueueState(
 }
 
 object QueueManager {
+  /**
+   * 목록에서 뺀 곡을 되돌린 뒤의 순서: 빼기 전 순서 가운데 지금 목록에 있는 곡만 그 자리대로.
+   * (그 사이 새로 들어온 곡은 저장할 때 맨 위에 남는다.)
+   */
+  fun restoredPlaylistOrder(before: List<String>, now: List<String>): List<String> {
+    val present = now.toHashSet()
+    return before.distinct().filter { it in present }
+  }
+
   private val nextInstanceId = AtomicLong(1L)
 
   fun createQueue(tracks: List<TrackItem>, startIndex: Int = 0): QueueState {

@@ -1388,10 +1388,13 @@ private fun SongsContent(
     }
   }
   // 곡이 많을 때 맨 위·맨 아래로 바로 가기
+  val playingId = state.playback.currentTrack?.id
   com.example.ui.components.ScrollJumpButtons(
     listState = songsListState,
     isEn = isEn,
     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 24.dp),
+    playingIndexInList = if (playingId == null) -1 else list.indexOfFirst { it.id == playingId },
+    listSize = list.size,
   )
   }
 }

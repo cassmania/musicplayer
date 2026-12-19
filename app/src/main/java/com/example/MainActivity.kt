@@ -611,11 +611,18 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
                   onDeleteFiles = { ids -> vm.deleteTrackFiles(ids) },
                   onDeleteSelectedTracks = { ids ->
                     when {
-                      matchedPlaylist != null -> vm.removeTracksFromPlaylist(matchedPlaylist.id, ids)
+                      matchedPlaylist != null -> vm.removeTracksFromPlaylist(matchedPlaylist.id, ids, quiet = true)
                       args.filterKind == "favorites" -> ids.forEach(vm::toggleFavorite)
                       else -> vm.deleteLibraryTracks(ids)
                     }
                   },
+                  onRestoreRemoved =
+                    when {
+                      matchedPlaylist != null -> { ids -> vm.restoreRemovedPlaylistTracks(matchedPlaylist.id, ids) }
+                      // 즐겨찾기에서 빼기는 즐겨찾기 해제라, 되돌리기는 다시 즐겨찾기
+                      args.filterKind == "favorites" -> { ids -> ids.forEach(vm::toggleFavorite) }
+                      else -> null
+                    },
                   onMoveTrack = { fromIdx, toIdx ->
                     matchedPlaylist?.let { vm.movePlaylistTrack(it.id, fromIdx, toIdx) }
                   },

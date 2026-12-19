@@ -604,6 +604,12 @@ class MusicRepository(
       }
     }
 
+  /** 재생목록에 지금 저장된 곡 id(순서대로). */
+  suspend fun playlistTrackIdsSnapshot(playlistId: Long): List<String> =
+    withContext(Dispatchers.IO) {
+      libraryDao.getPlaylistRefsSnapshot(playlistId).sortedBy { it.sortOrder }.map { it.trackId }
+    }
+
   suspend fun reorderPlaylistTracks(playlistId: Long, orderedTrackIds: List<String>) =
     withContext(Dispatchers.IO) {
       val cleanIds = orderedTrackIds.distinct()

@@ -32,6 +32,14 @@ jobs:
             -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
+      - name: UI tests (selection / now playing)
+        run: gradle testDebugUnitTest --tests com.example.CollectionSelectionUiTest --tests com.example.MacTemplatesTest --tests com.example.QueueManagerTest --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: branch-test-apk-not-for-update
