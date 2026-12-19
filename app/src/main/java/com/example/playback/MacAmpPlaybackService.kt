@@ -257,6 +257,8 @@ class MacAmpPlaybackService : MediaSessionService() {
         // Media3AudioFocusCoordinator manages one shared AudioFocusRequest across both decks
         .setAudioAttributes(audioAttributes, false)
         .setHandleAudioBecomingNoisy(false)
+        // 화면이 꺼져 있을 때 CPU 가 잠들어 재생이 끊기지 않게, 재생하는 동안만 깨어 있게 한다(WAKE_LOCK 권한)
+        .setWakeMode(C.WAKE_MODE_LOCAL)
         .build()
         .apply {
           addAnalyticsListener(
@@ -342,6 +344,10 @@ class MacAmpPlaybackService : MediaSessionService() {
                 if (isCrossfading && (deck === activeDeck || deck === fadingOutDeck)) {
                   cancelActiveCrossfadeAndResetStandby(restoreVolume = true)
                 }
+                // 전에는 오류가 나면 그 자리에서 재생이 멈췄다 → 다시 하거나 다음 곡으로 넘어간다
+                if (::activeDeck.isInitialized && activeDeck === deck) {
+                  recoverFromPlaybackError(deck, error)
+                }
               }
 
               override fun onPositionDiscontinuity(
@@ -393,6 +399,60 @@ class MacAmpPlaybackService : MediaSessionService() {
     deck = PlaybackDeck(id = id, player = exoPlayer, eqProcessor = eqProcessor, fxManager = fxManager)
     deck.sessionPlayer = MacAmpSessionPlayer(deck)
     return deck
+  }
+
+  // 재생 오류에서 이어 가기: 최근 오류 시각들과, 같은 곡에서 다시 해 본 횟수
+  private val recentErrorTimes = ArrayDeque<Long>()
+  private var errorRetryKey: String? = null
+  private var errorRetryCount = 0
+
+  private fun recoverFromPlaybackError(deck: PlaybackDeck, error: PlaybackException) {
+    val player = deck.player
+    val now = SystemClock.elapsedRealtime()
+    while (recentErrorTimes.isNotEmpty() && now - recentErrorTimes.first() > PlaybackErrorRecovery.ERROR_WINDOW_MS) {
+      recentErrorTimes.removeFirst()
+    }
+    if (recentErrorTimes.isEmpty()) errorRetryCount = 0
+    recentErrorTimes.addLast(now)
+    val key = "${player.currentMediaItemIndex}:${player.currentMediaItem?.mediaId}"
+    if (key != errorRetryKey) {
+      errorRetryKey = key
+      errorRetryCount = 0
+    }
+    val action =
+      PlaybackErrorRecovery.decide(
+        errorCode = error.errorCode,
+        retriesOnThisItem = errorRetryCount,
+        hasNext = player.hasNextMediaItem(),
+        errorsInWindow = recentErrorTimes.size,
+        queueSize = player.mediaItemCount,
+      )
+    android.util.Log.w("MacAmpPlayback", "재생 오류 ${error.errorCodeName} → $action", error)
+    if (action == PlaybackErrorRecovery.Action.GIVE_UP) return
+    val resumeAt = player.currentPosition
+    serviceScope.launch {
+      if (!::activeDeck.isInitialized || activeDeck !== deck) return@launch
+      // 소리 크기 조절(천천히 줄이기 등) 도중이었다면 원래 크기로
+      if (!isCrossfading) {
+        cancelPauseResumeRamp(restoreVolume = true)
+        activeDeckLogicalGain = 1f
+        syncDeckVolumes()
+      }
+      when (action) {
+        PlaybackErrorRecovery.Action.RETRY_SAME -> {
+          errorRetryCount++
+          delay(400L)
+          player.prepare()
+          player.seekTo(player.currentMediaItemIndex, resumeAt.coerceAtLeast(0L))
+        }
+        PlaybackErrorRecovery.Action.SKIP_NEXT -> {
+          player.seekToNextMediaItem()
+          player.prepare()
+        }
+        PlaybackErrorRecovery.Action.GIVE_UP -> Unit
+      }
+      // playWhenReady 는 오류 뒤에도 그대로라, 재생 중이었으면 준비되는 대로 다시 소리가 난다
+    }
   }
 
   private fun publishExoAudioFormat(deck: PlaybackDeck, format: Format?) {

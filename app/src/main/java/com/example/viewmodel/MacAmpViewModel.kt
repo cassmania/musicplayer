@@ -1493,19 +1493,50 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun removeTracksFromPlaylist(playlistId: Long, trackIds: List<String>) {
+  // 가장 최근에 목록에서 뺀 곡과 빼기 전 순서(되돌리기용)
+  private var lastPlaylistRemoval: Triple<Long, List<String>, List<String>>? = null
+  private var lastPlaylistRemovalJob: Job? = null
+
+  /** [quiet] 이면 알림 글을 띄우지 않는다(화면이 '되돌리기' 줄을 직접 보여 줄 때). */
+  fun removeTracksFromPlaylist(playlistId: Long, trackIds: List<String>, quiet: Boolean = false) {
     if (trackIds.isEmpty()) return
     val isEn = uiState.value.settings.language == LanguageMode.EN
-    viewModelScope.launch {
+    val before =
+      optimisticPlaylistOrderFlow.value[playlistId]
+        ?: uiState.value.playlists.firstOrNull { it.id == playlistId }?.trackIds
+        ?: emptyList()
+    lastPlaylistRemoval = Triple(playlistId, trackIds.distinct(), before)
+    lastPlaylistRemovalJob = viewModelScope.launch {
       repository.removeTracksFromPlaylist(playlistId, trackIds)
       optimisticPlaylistOrderFlow.update { map ->
         val existing = map[playlistId] ?: return@update map
         map + (playlistId to existing.filterNot { it in trackIds })
       }
-      showMessage(
-        if (isEn) "Removed ${trackIds.size} track(s) from folder"
-        else "폴더에서 ${trackIds.size}곡을 삭제했습니다",
-      )
+      if (!quiet) {
+        showMessage(
+          if (isEn) "Removed ${trackIds.size} track(s) from folder"
+          else "폴더에서 ${trackIds.size}곡을 삭제했습니다",
+        )
+      }
+    }
+  }
+
+  /** 방금 목록에서 뺀 곡을 다시 넣고, 빼기 전 자리(순서)로 되돌린다. */
+  fun restoreRemovedPlaylistTracks(playlistId: Long, trackIds: List<String>) {
+    if (trackIds.isEmpty()) return
+    val snapshot = lastPlaylistRemoval?.takeIf { it.first == playlistId }
+    val removalJob = lastPlaylistRemovalJob
+    viewModelScope.launch {
+      removalJob?.join()
+      playlistReorderPersistJob?.join()
+      optimisticPlaylistOrderFlow.update { it - playlistId }
+      repository.addTracksToPlaylist(playlistId, trackIds)
+      val order = snapshot?.third.orEmpty()
+      if (order.isNotEmpty()) {
+        val now = repository.playlistTrackIdsSnapshot(playlistId)
+        repository.reorderPlaylistTracks(playlistId, QueueManager.restoredPlaylistOrder(order, now))
+      }
+      lastPlaylistRemoval = null
     }
   }
 
