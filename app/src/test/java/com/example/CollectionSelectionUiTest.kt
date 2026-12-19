@@ -11,6 +11,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.printToString
 import com.example.model.LanguageMode
 import com.example.model.TrackItem
 import com.example.playback.QueueManager
@@ -183,9 +185,14 @@ class CollectionSelectionUiTest {
   @Test
   fun dragHandleTap_stillOpensMenu() {
     setScreen()
-    rule.onNodeWithTag("collection_drag_handle_t1").performClick()
+    rule.onNodeWithTag("collection_drag_handle_t1").performTouchInput { click() }
     rule.waitForIdle()
-    rule.onNode(androidx.compose.ui.test.hasText("위로 한 칸")).assertExists()
+    val n = rule.onAllNodes(androidx.compose.ui.test.hasText("위로 한 칸"), useUnmergedTree = true).fetchSemanticsNodes().size
+    if (n == 0) {
+      val roots = rule.onAllNodes(androidx.compose.ui.test.isRoot())
+      val dump = (0 until roots.fetchSemanticsNodes().size).joinToString("\n----\n") { roots[it].printToString(maxDepth = 3) }
+      throw AssertionError("menu not found; roots=\n" + dump.take(6000))
+    }
   }
 
   @Test
