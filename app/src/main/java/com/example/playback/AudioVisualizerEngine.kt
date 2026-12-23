@@ -293,6 +293,10 @@ object VisualizerTelemetry {
   private val _frame = MutableStateFlow(VisualizerFrame())
   val frame: StateFlow<VisualizerFrame> = _frame.asStateFlow()
 
+  /** 그래프를 보는 화면이 있을 때만 true. 화면이 꺼졌거나 다른 화면이면 FFT 를 돌리지 않는다. */
+  val hasViewers: Boolean
+    get() = _frame.subscriptionCount.value > 0
+
   fun onPcmSamples(
     samples: FloatArray,
     count: Int,

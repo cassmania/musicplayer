@@ -1,21 +1,29 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# 배포용 빌드 축소 규칙. 이름은 바꾸지 않는다(오류 기록을 그대로 읽을 수 있게).
+-dontobfuscate
+-keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,*Annotation*
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Rust(JNI) 다리: 네이티브 쪽이 클래스·메서드 이름으로 찾는다
+-keepclasseswithmembers,includedescriptorclasses class * { native <methods>; }
+-keep class com.example.rust.** { *; }
+-keep class app.instastyle.** { *; }
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# 받기 엔진: NewPipe Extractor 와 그 안의 자바스크립트 엔진(Rhino)은 리플렉션으로 클래스를 찾는다
+-keep class org.schabi.newpipe.extractor.** { *; }
+-keep class org.mozilla.** { *; }
+-keep class com.grack.nanojson.** { *; }
+-keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
+-dontwarn org.mozilla.**
+-dontwarn org.jsoup.**
+-dontwarn com.google.re2j.**
+-dontwarn java.beans.**
+-dontwarn javax.script.**
+-dontwarn jdk.dynalink.**
+-dontwarn org.jspecify.annotations.**
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# MP3 변환(jump3r)과 그 짝인 javax.sound 대용 클래스
+-keep class de.sciss.jump3r.** { *; }
+-keep class javax.sound.sampled.** { *; }
+-dontwarn javax.sound.**
+
+# FFmpeg 소리 디코더는 Media3 가 이름으로 불러온다
+-keep class androidx.media3.decoder.ffmpeg.** { *; }

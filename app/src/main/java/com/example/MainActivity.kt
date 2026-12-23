@@ -117,7 +117,8 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
-  val state by vm.uiState.collectAsStateWithLifecycle()
+  // 재생 위치를 뺀 상태: 재생 중에도 보관함·설정 화면을 다시 짜지 않는다
+  val state by vm.screenState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val navController = rememberNavController()
   val snackbarHostState = remember { SnackbarHostState() }
@@ -385,8 +386,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
         snackbarHost = { SnackbarHost(snackbarHostState) },
         sheetContent = {
           if (showPersistentSheet) {
+            val live by vm.uiState.collectAsStateWithLifecycle()
             PersistentPlayerBottomSheetContent(
-              playback = state.playback,
+              playback = live.playback,
               lyricsState = state.lyricsState,
               crossfadeStatus = state.crossfadeStatus,
               gainRampStatus = state.gainRampStatus,
@@ -645,8 +647,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
               }
 
               composable<RouteNowPlaying> {
+                val live by vm.uiState.collectAsStateWithLifecycle()
                 NowPlayingScreen(
-                  state = state,
+                  state = live,
                   onBack = { navController.popBackStack() },
                   onGoHome = ::goHome,
                   onPlayPause = vm::togglePlayPause,
@@ -681,8 +684,9 @@ fun MacAmpRootApp(vm: MacAmpViewModel = viewModel()) {
               }
 
               composable<RouteQueue> {
+                val live by vm.uiState.collectAsStateWithLifecycle()
                 QueueScreen(
-                  state = state,
+                  state = live,
                   onBack = { navController.popBackStack() },
                   onGoHome = ::goHome,
                   onPlayPause = vm::togglePlayPause,

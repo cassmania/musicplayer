@@ -213,7 +213,7 @@ class MacAmpPlaybackService : MediaSessionService() {
           }
         },
         onVisualizerSamples = { samples, count, sampleRateHz ->
-          if (::activeDeck.isInitialized && activeDeck.id == id) {
+          if (VisualizerTelemetry.hasViewers && ::activeDeck.isInitialized && activeDeck.id == id) {
             val displayGain =
               if (pausedViaSmoothRamp || activeRampPhase == GainRampPhase.RAMPING_DOWN) {
                 activeDeckLogicalGain

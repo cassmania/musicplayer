@@ -296,7 +296,9 @@ fun NowPlayingScreen(
 
         AudioStatsOverlay(
           visible = showAudioStatsOverlay,
-          stats = state.audioStreamStats,
+          stats =
+            if (showAudioStatsOverlay) com.example.playback.AudioStreamStatsTelemetry.status.collectAsStateWithLifecycle().value
+            else state.audioStreamStats,
           audioFxStatus = state.audioFxStatus,
           isPlaying = pb.isPlaying,
           isEn = isEn,
@@ -351,9 +353,8 @@ fun NowPlayingScreen(
 
       Spacer(Modifier.height(10.dp))
 
-      val visualizerFrame by visualizerFrameFlow.collectAsStateWithLifecycle()
-      RealtimeMedia3VisualizerPanel(
-        frame = visualizerFrame,
+      com.example.ui.components.LiveVisualizerPanel(
+        frameFlow = visualizerFrameFlow,
         mode = visualizerMode,
         isPlaying = pb.isPlaying,
         isEn = isEn,

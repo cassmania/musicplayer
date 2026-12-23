@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.derivedStateOf
+import kotlin.math.roundToInt
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -42,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -80,12 +84,14 @@ fun AudioStatsHudPill(
 ) {
   val skin = LocalMacAmpSkin.current
   val pulseTransition = rememberInfiniteTransition(label = "audio_hud_pulse")
-  val pulseAlpha by pulseTransition.animateFloat(
+  val pulseAlpha = pulseTransition.animateFloat(
     initialValue = 0.45f,
     targetValue = 1f,
     animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
     label = "audio_hud_dot",
   )
+  // 점 하나 때문에 매 프레임 다시 그리지 않게 8단계로만 바꾼다
+  val pulseStep = remember { derivedStateOf { (pulseAlpha.value * 14f).roundToInt() / 14f } }
 
   val codecLabel = stats.codec.ifBlank { "AUDIO" }
   val rateLabel = if (stats.sampleRateHz > 0) AudioStreamStatsFormatter.formatSampleRate(stats.sampleRateHz) else "—"
@@ -116,10 +122,12 @@ fun AudioStatsHudPill(
         Modifier
           .size(6.dp)
           .clip(CircleShape)
-          .background(
-            if (isPlaying) skin.accent.copy(alpha = pulseAlpha)
-            else TextSecondary.copy(alpha = 0.5f),
-          ),
+          .drawBehind {
+            drawRect(
+              if (isPlaying) skin.accent.copy(alpha = pulseStep.value)
+              else TextSecondary.copy(alpha = 0.5f),
+            )
+          },
     )
     Icon(
       imageVector = Icons.Rounded.Insights,

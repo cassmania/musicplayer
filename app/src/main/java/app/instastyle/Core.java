@@ -236,6 +236,29 @@ final class Core {
     }
 
     // ── 내려받기 ──
+    /** 서버가 받기 주소를 거절함(HTTP 403). 같은 주소로는 안 되고 주소를 새로 받아야 한다 */
+    static final class Refused extends IOException {
+        Refused() { super("서버가 받기를 거절했습니다(HTTP 403). 잠시 뒤 다시 해 주세요"); }
+    }
+
+    static IOException httpError(int code) {
+        return code == 403 ? new Refused() : new IOException("받기 실패 HTTP " + code);
+    }
+
+    interface Attempt { void run(int n) throws Exception; }
+
+    /** 거절당했을 때만 waits(밀리초)만큼 쉬고 처음부터 다시 한다. 다른 오류와 멈춤은 바로 넘긴다 */
+    static void retryRefused(AtomicBoolean stop, long[] waits, Attempt a) throws Exception {
+        for (int n = 0; ; n++) {
+            try { a.run(n); return; }
+            catch (Refused e) {
+                if (n >= waits.length) throw e;
+                for (long left = waits[n]; left > 0 && !stop.get(); left -= 200) Thread.sleep(Math.min(200, left));
+                if (stop.get()) throw new IOException("멈춤");
+            }
+        }
+    }
+
     interface Progress { void at(long done, long total); }
 
     static String uaFor(String url) {
@@ -253,7 +276,7 @@ final class Core {
         HttpURLConnection c = open(url);
         c.setRequestProperty("Range", "bytes=0-" + (PIECE - 1));
         int code = c.getResponseCode();
-        if (code != 206 && code != 200) { c.disconnect(); throw new IOException("받기 실패 HTTP " + code); }
+        if (code != 206 && code != 200) { c.disconnect(); throw httpError(code); }
         String cr = c.getHeaderField("Content-Range");
         if (code == 200) total = c.getContentLengthLong();
         else if (cr != null && cr.contains("/") && !cr.endsWith("*")) total = Long.parseLong(cr.substring(cr.lastIndexOf('/') + 1));
@@ -302,7 +325,7 @@ final class Core {
                                 HttpURLConnection p = open(url);
                                 p.setRequestProperty("Range", "bytes=" + from + "-" + to);
                                 int pc = p.getResponseCode();
-                                if (pc != 206) { p.disconnect(); throw new IOException("받기 실패 HTTP " + pc); }
+                                if (pc != 206) { p.disconnect(); throw httpError(pc); }
                                 try (InputStream in = p.getInputStream()) {
                                     for (int n; (n = in.read(buf)) > 0 && pos <= to; ) {
                                         if (stop.get()) throw new IOException("멈춤");
