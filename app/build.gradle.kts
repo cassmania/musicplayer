@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.macamp.rxqmzp"
     minSdk = 34 // 받기 엔진 jar가 쓰는 java.lang.Record 가 안드로이드 14(34)부터 기본 제공
     targetSdk = 36
-    versionCode = 21
-    versionName = "1.4.1"
+    versionCode = 22
+    versionName = "1.5.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -44,7 +44,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

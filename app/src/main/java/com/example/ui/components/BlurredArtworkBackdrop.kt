@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.derivedStateOf
+import kotlin.math.roundToInt
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
@@ -213,9 +216,10 @@ fun BlurredArtworkBackdrop(
   val highIntensityBlurDp = ArtworkBlurEngine.computeBackdropBlurDp(skin.blurIntensity)
   val softwareBlurRadiusPx = ArtworkBlurEngine.computeSoftwareBlurRadiusPx(skin.blurIntensity)
 
-  val infiniteTransition = rememberInfiniteTransition(label = "artwork_backdrop_motion")
-  val driftPhase by
-    infiniteTransition.animateFloat(
+  // 재생 중에만 움직이고, 값은 그리기 단계에서만 읽는다(매 프레임 화면을 다시 짜지 않게)
+  val drift =
+    if (!isPlaying) null
+    else rememberInfiniteTransition(label = "artwork_backdrop_motion").animateFloat(
       initialValue = 0f,
       targetValue = 1f,
       animationSpec =
@@ -226,9 +230,8 @@ fun BlurredArtworkBackdrop(
       label = "artwork_drift_phase",
     )
 
-  val activeScale = if (isPlaying) 1.28f + (driftPhase * 0.08f) else 1.30f
-  val activeShiftRatioX = if (isPlaying) (driftPhase - 0.5f) * 0.06f else 0f
-  val activeShiftRatioY = if (isPlaying) (0.5f - driftPhase) * 0.05f else 0f
+  // 14초에 40px 남짓 움직이므로 초당 15번이면 충분하다(한 번에 0.2px). 매 프레임 다시 그리지 않는다
+  val driftStep = remember(drift) { derivedStateOf { drift?.let { (it.value * 210f).roundToInt() / 210f } } }
 
   Box(
     modifier =
@@ -251,10 +254,12 @@ fun BlurredArtworkBackdrop(
         Modifier
           .fillMaxSize()
           .graphicsLayer {
-            scaleX = activeScale
-            scaleY = activeScale
-            translationX = size.width * activeShiftRatioX
-            translationY = size.height * activeShiftRatioY
+            val p = driftStep.value
+            val zoom = if (p != null) 1.28f + p * 0.08f else 1.30f
+            scaleX = zoom
+            scaleY = zoom
+            translationX = if (p != null) size.width * (p - 0.5f) * 0.06f else 0f
+            translationY = if (p != null) size.height * (0.5f - p) * 0.05f else 0f
             alpha = 0.90f
           }
 

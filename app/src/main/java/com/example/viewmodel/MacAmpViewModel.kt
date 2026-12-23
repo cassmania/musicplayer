@@ -73,12 +73,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class RemovedQueueRecord(
   val entry: QueueEntry,
@@ -197,6 +200,33 @@ data class MacAmpUiState(
     get() = LibrarySorter.searchGrouped(tracks, searchQuery, searchFilterScope, sortOrder, sortAscending)
 }
 
+/**
+ * 재생 중에는 위치가 초당 8번 바뀐다. 그때마다 대기열 전체를 새로 만들지 않도록,
+ * 대기열이나 보관함이 실제로 바뀌었을 때만 다시 계산하고 아니면 앞 결과를 그대로 돌려준다.
+ */
+internal class QueueRefreshCache {
+  private var inEntries: List<QueueEntry>? = null
+  private var inTracks: Map<String, TrackItem>? = null
+  var entries: List<QueueEntry> = emptyList()
+    private set
+  var tracks: List<TrackItem> = emptyList()
+    private set
+
+  fun refresh(source: List<QueueEntry>, tracksById: Map<String, TrackItem>): List<QueueEntry> {
+    if (source !== inEntries || tracksById !== inTracks) {
+      inEntries = source
+      inTracks = tracksById
+      entries = QueueManager.refreshTrackMetadata(source, tracksById)
+      tracks = entries.map { it.track }
+    }
+    return entries
+  }
+}
+
+/** 재생 위치처럼 계속 바뀌는 값만 뺀 상태. 보관함·설정 화면은 이것을 써서 재생 중에도 다시 그리지 않는다. */
+internal fun MacAmpUiState.withoutPosition(): MacAmpUiState =
+  copy(playback = playback.copy(positionMs = 0L, bufferedPositionMs = 0L))
+
 class MacAmpViewModel(application: Application) : AndroidViewModel(application) {
   private val db = MacAmpDatabase.getInstance(application)
   private val settingsStore = SettingsStore(application)
@@ -282,7 +312,16 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
     val otaThemes: List<SkinThemeModel>,
     val otaPresets: List<EqPresetModel>,
     val userEqPresets: List<EqPresetModel>,
-  )
+  ) {
+    val tracksById: Map<String, TrackItem> = tracks.associateBy { it.id }
+    val skins: List<SkinThemeModel> = BuiltinCatalog.defaultSkins + otaThemes
+    // 아무것도 재생 전이면 보관함 맨 앞 곡(뉴진스 등)이 아니라 마지막에 들은 곡을 보여 준다
+    val idleTrack: TrackItem? =
+      tracks.maxByOrNull { it.lastPlayedAt }?.takeIf { it.lastPlayedAt > 0L } ?: tracks.firstOrNull()
+  }
+
+  private val queueCache = QueueRefreshCache()
+  private val unshuffledCache = QueueRefreshCache()
 
   private data class AuxiliaryState(
     val ota: OtaCheckResult?,
@@ -341,20 +380,16 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         combine(lyricsFlow, aiCoverArtFlow) { lyrics, aiArt -> lyrics to aiArt },
         combine(
           AudioFxTelemetry.status,
-          combine(AudioStreamStatsTelemetry.status, AudioFocusTelemetry.status) { s, f -> s to f },
+          combine(AudioStreamStatsTelemetry.format, AudioFocusTelemetry.status) { s, f -> s to f },
         ) { fx, streamFocus -> fx to streamFocus },
         combine(CrossfadeTelemetry.status, GainRampTelemetry.status) { xfade, ramp -> xfade to ramp },
       ) { ota, flags, lyricsAndAi, (audioFx, streamAndFocus), transitions ->
         AuxiliaryState(ota, flags, lyricsAndAi, audioFx, transitions, streamAndFocus)
       },
     ) { lib, settings, playback, nav, aux ->
-      val tracksById = lib.tracks.associateBy { it.id }
-      val refreshedEntries = QueueManager.refreshTrackMetadata(playback.queueEntries, tracksById)
-      val refreshedUnshuffled = QueueManager.refreshTrackMetadata(playback.unshuffledQueueEntries, tracksById)
-      val current =
-        playback.currentTrack?.let { cur -> tracksById[cur.id] ?: cur }
-          // 아무것도 재생 전이면 보관함 맨 앞 곡(뉴진스 등)이 아니라 마지막에 들은 곡을 보여 준다
-          ?: (lib.tracks.maxByOrNull { it.lastPlayedAt }?.takeIf { it.lastPlayedAt > 0L } ?: lib.tracks.firstOrNull())
+      val refreshedEntries = queueCache.refresh(playback.queueEntries, lib.tracksById)
+      val refreshedUnshuffled = unshuffledCache.refresh(playback.unshuffledQueueEntries, lib.tracksById)
+      val current = playback.currentTrack?.let { cur -> lib.tracksById[cur.id] ?: cur } ?: lib.idleTrack
       val gainRamp = aux.transitions.second
       val effectiveIsPlaying =
         when (gainRamp.phase) {
@@ -367,7 +402,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
         playlists = lib.playlists,
         smartPlaylists = lib.smartPlaylists,
         videos = lib.videos,
-        skins = BuiltinCatalog.defaultSkins + lib.otaThemes,
+        skins = lib.skins,
         eqPresets = builtinPresets + lib.otaPresets,
         userEqPresets = lib.userEqPresets,
         settings = settings,
@@ -376,7 +411,7 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
             currentTrack = current,
             queueEntries = refreshedEntries,
             unshuffledQueueEntries = refreshedUnshuffled,
-            queue = refreshedEntries.map { it.track },
+            queue = queueCache.tracks,
             isPlaying = effectiveIsPlaying,
           ),
         selectedTab = nav.selectedTab,
@@ -406,6 +441,16 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
       initialValue = MacAmpUiState(),
     )
 
+  /** 재생 위치를 뺀 화면 상태. 위치가 필요한 플레이어·대기열 화면만 [uiState]를 직접 본다. */
+  val screenState: StateFlow<MacAmpUiState> =
+    uiState
+      .map { it.withoutPosition() }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = MacAmpUiState(),
+      )
+
   init {
     viewModelScope.launch {
       repository.initializeLibraryWithoutDemoTracks()
@@ -426,8 +471,8 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
 
   private fun observeTrackForLyrics() {
     viewModelScope.launch {
-      combine(repository.tracksFlow, playbackFlow) { tracks, playback ->
-        playback.currentTrack?.let { cur -> tracks.firstOrNull { it.id == cur.id } ?: cur }
+      combine(repository.tracksFlow, playbackFlow.map { it.currentTrack }.distinctUntilChanged()) { tracks, playing ->
+        playing?.let { cur -> tracks.firstOrNull { it.id == cur.id } ?: cur }
           ?: tracks.firstOrNull()
       }
         .distinctUntilChangedBy { it?.id }
@@ -663,7 +708,12 @@ class MacAmpViewModel(application: Application) : AndroidViewModel(application) 
             )
           }
         }
-        delay(if (isPlayingNow) 120L else 250L)
+        if (playbackFlow.subscriptionCount.value > 1) {
+          delay(if (isPlayingNow) 120L else 250L)
+        } else {
+          // 화면이 꺼졌거나 앱이 뒤에 있음(가사 감시 하나만 남음): 1초에 한 번, 화면이 돌아오면 바로
+          withTimeoutOrNull(1000L) { playbackFlow.subscriptionCount.first { it > 1 } }
+        }
       }
     }
   }

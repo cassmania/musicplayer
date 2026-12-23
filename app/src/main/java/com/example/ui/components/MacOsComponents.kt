@@ -1,12 +1,7 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -331,19 +326,19 @@ fun MacOsTopBar(
         titleCtx.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
       ) > 0f
     }
-  val titleSway =
-    if (titleMotionOn) {
-      rememberInfiniteTransition(label = "titleSway").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec =
-          infiniteRepeatable(
-            tween(3600, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            AnimRepeatMode.Reverse,
-          ),
-        label = "titleSwayX",
-      )
-    } else null
+  // 한쪽 끝에 닿으면 10초 쉰다: 쉬지 않고 움직이면 화면을 초당 60번 새로 그려 CPU 를 계속 쓴다(실측 67%)
+  val titleSway = remember { androidx.compose.animation.core.Animatable(0f) }
+  if (titleMotionOn) {
+    LaunchedEffect(Unit) {
+      val glide = tween<Float>(3600, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+      while (true) {
+        titleSway.animateTo(1f, glide)
+        kotlinx.coroutines.delay(10_000)
+        titleSway.animateTo(0f, glide)
+        kotlinx.coroutines.delay(10_000)
+      }
+    }
+  }
   // 제목+동그라미 묶음이 왼쪽 끝 ↔ 비디오 아이콘 옆까지 오간다(남는 폭을 재서 그만큼 이동)
   var titleAreaW by remember { mutableStateOf(0) }
   var titleRowW by remember { mutableStateOf(0) }
@@ -382,7 +377,7 @@ fun MacOsTopBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier =
               Modifier.onSizeChanged { titleRowW = it.width }.graphicsLayer {
-                translationX = (titleSway?.value ?: 0f) * (titleAreaW - titleRowW).coerceAtLeast(0)
+                translationX = titleSway.value * (titleAreaW - titleRowW).coerceAtLeast(0)
               },
           ) {
             Text(
@@ -732,7 +727,10 @@ fun PersistentPlayerBottomSheetContent(
                   }
                   AudioStatsOverlay(
                     visible = showAudioStatsOverlay,
-                    stats = audioStreamStats,
+                    // 소리 크기 값은 이 창이 열려 있을 때만 구독한다
+                    stats =
+                      if (showAudioStatsOverlay) com.example.playback.AudioStreamStatsTelemetry.status.collectAsStateWithLifecycle().value
+                      else audioStreamStats,
                     audioFxStatus = audioFxStatus,
                     isPlaying = playback.isPlaying,
                     isEn = isEn,
@@ -789,9 +787,8 @@ fun PersistentPlayerBottomSheetContent(
 
                 Spacer(Modifier.height(6.dp))
 
-                val sheetVisualizerFrame by visualizerFrameFlow.collectAsStateWithLifecycle()
-                RealtimeMedia3VisualizerPanel(
-                  frame = sheetVisualizerFrame,
+                LiveVisualizerPanel(
+                  frameFlow = visualizerFrameFlow,
                   mode = visualizerMode,
                   isPlaying = playback.isPlaying,
                   isEn = isEn,
@@ -1412,40 +1409,37 @@ private fun LyricsSearchDialog(
 
 @Composable
 fun MiniSpectrumBars(color: Color, modifier: Modifier = Modifier) {
-  val inf = rememberInfiniteTransition(label = "bars")
-  val p1 by inf.animateFloat(
-    initialValue = 0.3f,
-    targetValue = 1f,
-    animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), AnimRepeatMode.Reverse),
-    label = "b1",
-  )
-  val p2 by inf.animateFloat(
-    initialValue = 0.9f,
-    targetValue = 0.25f,
-    animationSpec = infiniteRepeatable(tween(340, easing = LinearEasing), AnimRepeatMode.Reverse),
-    label = "b2",
-  )
-  val p3 by inf.animateFloat(
-    initialValue = 0.4f,
-    targetValue = 0.95f,
-    animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), AnimRepeatMode.Reverse),
-    label = "b3",
-  )
-  Row(
-    modifier = modifier.height(12.dp),
-    horizontalArrangement = Arrangement.spacedBy(2.dp),
-    verticalAlignment = Alignment.Bottom,
-  ) {
-    listOf(p1, p2, p3).forEach { h ->
-      Box(
-        Modifier
-          .width(2.5.dp)
-          .height((12f * h).dp)
-          .clip(RoundedCornerShape(2.dp))
-          .background(color),
-      )
+  // 작은 막대 세 개에 초당 60번은 필요 없다: 0.1초마다 한 번. 화면이 꺼지면 프레임 시계와 함께 멈춘다
+  var clockMs by remember { mutableStateOf(0L) }
+  LaunchedEffect(Unit) {
+    while (true) {
+      kotlinx.coroutines.delay(100)
+      androidx.compose.runtime.withFrameMillis { clockMs = it }
     }
   }
+  Canvas(modifier.size(width = 11.5.dp, height = 12.dp)) {
+    val barW = 2.5.dp.toPx()
+    val step = 4.5.dp.toPx()
+    val radius = androidx.compose.ui.geometry.CornerRadius(barW / 2f)
+    fun bar(i: Int, level: Float) {
+      val h = size.height * level
+      drawRoundRect(
+        color = color,
+        topLeft = Offset(i * step, size.height - h),
+        size = androidx.compose.ui.geometry.Size(barW, h),
+        cornerRadius = radius,
+      )
+    }
+    bar(0, 0.3f + 0.7f * pingPong(clockMs, 420))
+    bar(1, 0.9f - 0.65f * pingPong(clockMs, 340))
+    bar(2, 0.4f + 0.55f * pingPong(clockMs, 500))
+  }
+}
+
+/** 0→1→0 으로 오가는 값. [halfMs] 동안 한쪽 끝까지 간다. */
+internal fun pingPong(ms: Long, halfMs: Int): Float {
+  val x = (ms % (halfMs * 2L)).toFloat() / halfMs
+  return if (x <= 1f) x else 2f - x
 }
 
 @OptIn(ExperimentalFoundationApi::class)

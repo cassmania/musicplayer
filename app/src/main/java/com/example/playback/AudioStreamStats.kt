@@ -7,12 +7,16 @@ import java.util.Locale
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
 private const val HISTORY_WINDOW_SIZE = 28
+private val SILENT_HISTORY = List(HISTORY_WINDOW_SIZE) { 0f }
 
 data class AudioStreamStats(
   val trackId: String = "",
@@ -162,6 +166,19 @@ object AudioStreamStatsFormatter {
 object AudioStreamStatsTelemetry {
   private val _status = MutableStateFlow(AudioStreamStats())
   val status: StateFlow<AudioStreamStats> = _status.asStateFlow()
+
+  /** 소리 크기(초당 수십 번 바뀜)를 뺀 형식 정보만. 화면 전체 상태에는 이것만 넣는다. */
+  val format: Flow<AudioStreamStats> = _status.map(::withoutLevels).distinctUntilChanged()
+
+  internal fun withoutLevels(s: AudioStreamStats): AudioStreamStats =
+    s.copy(
+      rmsNormalized = 0f,
+      peakNormalized = 0f,
+      rmsDbfs = -60f,
+      peakDbfs = -60f,
+      liveSignalHistory = SILENT_HISTORY,
+      bitrateHistoryKbps = emptyList(),
+    )
 
   fun resetForTrack(trackId: String, uriString: String?) {
     val fallbackCodec = AudioStreamStatsFormatter.resolveCodecLabel(null, null, uriString)

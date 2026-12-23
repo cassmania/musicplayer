@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.VisualizerDisplayMode
 import com.example.playback.AudioStreamStatsFormatter
 import com.example.playback.VisualizerFrame
@@ -61,6 +62,20 @@ import com.example.ui.theme.TextSecondary
 import kotlin.math.abs
 import kotlin.math.max
 import kotlinx.coroutines.delay
+
+/** 소리 그래프만 따로 구독한다: 새 프레임마다 플레이어 화면 전체가 다시 짜이지 않게. */
+@Composable
+fun LiveVisualizerPanel(
+  frameFlow: kotlinx.coroutines.flow.StateFlow<VisualizerFrame>,
+  mode: VisualizerDisplayMode,
+  isPlaying: Boolean,
+  isEn: Boolean,
+  onSelectMode: (VisualizerDisplayMode) -> Unit,
+  compact: Boolean = false,
+) {
+  val frame by frameFlow.collectAsStateWithLifecycle()
+  RealtimeMedia3VisualizerPanel(frame, mode, isPlaying, isEn, onSelectMode, compact)
+}
 
 @Composable
 fun RealtimeMedia3VisualizerPanel(
