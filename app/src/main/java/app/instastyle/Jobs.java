@@ -46,70 +46,15 @@ final class Jobs {
 
     private static void work(Context app, JsonObject j, String id, AtomicBoolean stop) {
         File dir = new File(app.getCacheDir(), "jobs/" + id);
-        dir.mkdirs();
         try {
-            if (stop.get()) throw new java.io.IOException("멈춤");
-            final String mode = j.getString("mode", "mp3");
-            emit(id, "run", "정보 읽는 중", 0, null, null);
-            Core.Pick p = Core.pick(j.getString("url", ""), mode, j.getInt("q", 1080));
-            String title = p.info.getName(), artist = p.info.getUploaderName();
-            if (artist != null && artist.endsWith(" - Topic")) artist = artist.substring(0, artist.length() - 8);
-            String name = Core.safeName(title);
-            Uri u;
-            String mime = "mp3".equals(mode) ? "audio/mpeg" : "audio/*";
-            if ("mp4".equals(mode)) {
-                String ext = p.webm ? "webm" : "mp4";
-                File v = new File(dir, "v." + ext);
-                final float vs = p.muxed ? 1f : 0.9f;
-                // 영상과 소리를 동시에 받는다(따로 받으면 시간이 두 배)
-                final File a = new File(dir, p.webm ? "a.webm" : "a.m4a");
-                final java.io.IOException[] aErr = new java.io.IOException[1];
-                Thread at = null;
-                if (!p.muxed) {
-                    final Core.Pick pp = p;
-                    at = new Thread(() -> {
-                        try { Core.fetch(pp.audio.getContent(), pp.audio.getDeliveryMethod(), a, stop, (d, t) -> {}); }
-                        catch (java.io.IOException e) { aErr[0] = e; }
-                    }, "dl-audio");
-                    at.start();
+            Core.retryRefused(stop, RETRY_WAITS, n -> {
+                if (n > 0) {
+                    android.util.Log.i("Dl", "403 재시도 " + n + " " + id);
+                    emit(id, "run", "거절당해 새 주소로 다시 시도 " + n + "/" + RETRY_WAITS.length, 0, null, null);
                 }
-                fetch(id, p.video.getContent(), p.video, v, stop, 0, vs, "영상 받는 중");
-                File out = v;
-                if (!p.muxed) {
-                    emit(id, "run", "소리 받는 중", vs, null, null);
-                    try { at.join(); } catch (InterruptedException e) { throw new java.io.IOException("멈춤"); }
-                    if (aErr[0] != null) throw aErr[0];
-                    out = new File(dir, "out." + ext);
-                    Media.mux(v, a, out, p.webm, stop, f -> emit(id, "run", "합치는 중", 0.9f + f * 0.1f, null, null));
-                }
-                u = Store.save(app, out, name + "." + ext, "video/" + ext, true, title, artist);
-                mime = "video/" + ext;
-            } else {
-                MediaFormat fmt = p.audio.getFormat();
-                File a = new File(dir, "a." + (fmt == null ? "bin" : fmt.suffix));
-                boolean mp3 = "mp3".equals(mode);
-                fetch(id, p.audio.getContent(), p.audio, a, stop, 0, mp3 ? 0.4f : 1f, "받는 중");
-                if (mp3) {
-                    emit(id, "run", "MP3로 바꾸는 중", 0.4f, null, null);
-                    byte[] tag = Media.id3(title, artist, Media.cover(Core.largest(p.info.getThumbnails(), j.getString("thumb", ""))));
-                    File out = new File(dir, "out.mp3");
-                    if (fmt == MediaFormat.MP3) {   // 사운드클라우드 등 원래 MP3 → 태그만 붙인다
-                        try (java.io.OutputStream o = new java.io.FileOutputStream(out); java.io.InputStream in = new java.io.FileInputStream(a)) {
-                            if (tag != null) o.write(tag);
-                            byte[] buf = new byte[65536];
-                            for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
-                        }
-                    } else {
-                        int kbps = j.getInt("q", 320);
-                        Media.toMp3(a, out, kbps, tag, stop, f -> emit(id, "run", "MP3로 바꾸는 중", 0.4f + f * 0.6f, null, null));
-                    }
-                    u = Store.save(app, out, name + ".mp3", "audio/mpeg", false, title, artist);
-                } else {
-                    String suffix = fmt == null ? "m4a" : fmt.suffix;
-                    u = Store.save(app, a, name + "." + suffix, fmt == null ? "audio/mp4" : fmt.mimeType, false, title, artist);
-                }
-            }
-            emit(id, "done", p.video != null ? "완료 · " + p.video.getResolution() : "완료", 1, u.toString(), mime);
+                // 시도마다 폴더를 따로 쓴다: 앞 시도의 소리 받기 스레드가 아직 쓰고 있을 수 있다
+                run(app, j, id, stop, new File(dir, String.valueOf(n)));
+            });
         } catch (Throwable e) {
             if (stop.get()) emit(id, "stop", "멈춤", 0, null, null);
             else { android.util.Log.w("Dl", "받기 실패 " + j.getString("url", ""), e); emit(id, "error", msg(e), 0, null, null); }
@@ -119,6 +64,74 @@ final class Jobs {
             ACTIVE.decrementAndGet();
             DlService.update(app);
         }
+    }
+
+    private static final long[] RETRY_WAITS = {1000, 4000, 10000};
+
+    private static void run(Context app, JsonObject j, String id, AtomicBoolean stop, File dir) throws Exception {
+        dir.mkdirs();
+        if (stop.get()) throw new java.io.IOException("멈춤");
+        final String mode = j.getString("mode", "mp3");
+        emit(id, "run", "정보 읽는 중", 0, null, null);
+        Core.Pick p = Core.pick(j.getString("url", ""), mode, j.getInt("q", 1080));
+        String title = p.info.getName(), artist = p.info.getUploaderName();
+        if (artist != null && artist.endsWith(" - Topic")) artist = artist.substring(0, artist.length() - 8);
+        String name = Core.safeName(title);
+        Uri u;
+        String mime = "mp3".equals(mode) ? "audio/mpeg" : "audio/*";
+        if ("mp4".equals(mode)) {
+            String ext = p.webm ? "webm" : "mp4";
+            File v = new File(dir, "v." + ext);
+            final float vs = p.muxed ? 1f : 0.9f;
+            // 영상과 소리를 동시에 받는다(따로 받으면 시간이 두 배)
+            final File a = new File(dir, p.webm ? "a.webm" : "a.m4a");
+            final java.io.IOException[] aErr = new java.io.IOException[1];
+            Thread at = null;
+            if (!p.muxed) {
+                final Core.Pick pp = p;
+                at = new Thread(() -> {
+                    try { Core.fetch(pp.audio.getContent(), pp.audio.getDeliveryMethod(), a, stop, (d, t) -> {}); }
+                    catch (java.io.IOException e) { aErr[0] = e; }
+                }, "dl-audio");
+                at.start();
+            }
+            fetch(id, p.video.getContent(), p.video, v, stop, 0, vs, "영상 받는 중");
+            File out = v;
+            if (!p.muxed) {
+                emit(id, "run", "소리 받는 중", vs, null, null);
+                try { at.join(); } catch (InterruptedException e) { throw new java.io.IOException("멈춤"); }
+                if (aErr[0] != null) throw aErr[0];
+                out = new File(dir, "out." + ext);
+                Media.mux(v, a, out, p.webm, stop, f -> emit(id, "run", "합치는 중", 0.9f + f * 0.1f, null, null));
+            }
+            u = Store.save(app, out, name + "." + ext, "video/" + ext, true, title, artist);
+            mime = "video/" + ext;
+        } else {
+            MediaFormat fmt = p.audio.getFormat();
+            File a = new File(dir, "a." + (fmt == null ? "bin" : fmt.suffix));
+            boolean mp3 = "mp3".equals(mode);
+            fetch(id, p.audio.getContent(), p.audio, a, stop, 0, mp3 ? 0.4f : 1f, "받는 중");
+            if (mp3) {
+                emit(id, "run", "MP3로 바꾸는 중", 0.4f, null, null);
+                byte[] tag = Media.id3(title, artist, Media.cover(Core.largest(p.info.getThumbnails(), j.getString("thumb", ""))));
+                File out = new File(dir, "out.mp3");
+                if (fmt == MediaFormat.MP3) {   // 사운드클라우드 등 원래 MP3 → 태그만 붙인다
+                    try (java.io.OutputStream o = new java.io.FileOutputStream(out); java.io.InputStream in = new java.io.FileInputStream(a)) {
+                        if (tag != null) o.write(tag);
+                        byte[] buf = new byte[65536];
+                        for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+                    }
+                } else {
+                    int kbps = j.getInt("q", 320);
+                    Media.toMp3(a, out, kbps, tag, stop, f -> emit(id, "run", "MP3로 바꾸는 중", 0.4f + f * 0.6f, null, null));
+                }
+                u = Store.save(app, out, name + ".mp3", "audio/mpeg", false, title, artist);
+            } else {
+                String suffix = fmt == null ? "m4a" : fmt.suffix;
+                u = Store.save(app, a, name + "." + suffix, fmt == null ? "audio/mp4" : fmt.mimeType, false, title, artist);
+            }
+        }
+        emit(id, "done", p.video != null ? "완료 · " + p.video.getResolution() : "완료", 1, u.toString(), mime);
     }
 
     private static void fetch(String id, String url, org.schabi.newpipe.extractor.stream.Stream s, File f, AtomicBoolean stop,
